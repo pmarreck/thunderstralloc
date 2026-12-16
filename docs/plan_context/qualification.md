@@ -10,6 +10,8 @@ named commit on each native host.
 | 8f1b329 | ARM64 macOS (M4 Max) | Rust residency test failed: the system allocator kept a freed 4 MiB block resident after the cache released it |
 | 35b3499 | x86-64 Linux | all suites passed |
 | 35b3499 | ARM64 macOS (M4 Max) | all suites passed |
+| 9f428e6 | x86-64 Linux | all suites passed, including ThreadCached |
+| 9f428e6 | ARM64 macOS (M4 Max) | all suites passed, including ThreadCached |
 
 The 8f1b329 failure measured the backing allocator rather than the cache.
 The test now uses a backing that unmaps each block on release; the contract
