@@ -40,3 +40,13 @@ Nanoseconds of thread CPU per release-and-allocate step. Held capacity
 requested; quarter64 over the buddy at 5,281,216 because quarter classes
 round again to Fibonacci sizes; fib64 over the buddy matches fib64 over
 SmpAllocator exactly (3,702,992). Zig and Rust rows agree exactly.
+
+## Fragmentation as measured
+
+Internal fragmentation is the held capacity over the requested peak: the
+buddy alone held 1.26 times the requested peak on phase and 1.28 times on
+log2048 (seed 211). External fragmentation was assessed only indirectly: a
+7.8 MiB region per worker never overflowed on any fixture trace (the
+benchmark aborts if it does), and every test sequence merged back into one
+block. A direct external measure, such as the largest free block over the
+free total at peak, is not recorded.
