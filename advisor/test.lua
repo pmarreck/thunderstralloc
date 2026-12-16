@@ -37,13 +37,26 @@ local function trace(events, summary)
 end
 local A, F, R, P = 1, 2, 3, 4
 
+-- Merge and program a trace given as event lists; returns the program and
+-- the merged events as { op, thread, owner, object } tables.
+local function run(events)
+  local t = assert(tsa1.parse(trace(events)))
+  local m, dropped = tsa1.merge(t)
+  local merged = {}
+  for j = 0, m.n - 1 do
+    local e = t.events[m.index[j]]
+    merged[#merged + 1] = { op = m.as_alloc[j] == 1 and A or e.op, thread = e.thread, owner = e.owner, object = e.object }
+  end
+  return merged, dropped, tsa1.program(m)
+end
+
 test("parse reads the summary and every event", function()
   local t = assert(tsa1.parse(trace({ { A, 0, 4, 0, 0, 48 }, { F, 0, 4, 0, 0, 48 } }, { allocs = 1, frees = 1, threads = 1 })))
   eq(t.summary.allocs, 1, "allocs")
   eq(t.summary.events, 2, "events")
-  eq(#t.events, 2, "parsed events")
-  eq(t.events[1].size, 48, "size")
-  eq(t.events[2].op, F, "op")
+  eq(t.n, 2, "parsed events")
+  eq(t.events[0].size, 48, "size")
+  eq(t.events[1].op, F, "op")
 end)
 
 test("parse refuses truncated and foreign input", function()
@@ -56,10 +69,7 @@ end)
 test("a release exported before its allocation is merged after it", function()
   -- Thread 1's chunk was claimed first, so its release of thread 0's object
   -- precedes the allocation in the export.
-  local merged, dropped = tsa1.merge({
-    { op = F, thread = 1, align = 4, owner = 0, object = 0, size = 32 },
-    { op = A, thread = 0, align = 4, owner = 0, object = 0, size = 32 },
-  })
+  local merged, dropped = run({ { F, 1, 4, 0, 0, 32 }, { A, 0, 4, 0, 0, 32 } })
   eq(#merged, 2, "events kept")
   eq(merged[1].op, A, "first")
   eq(merged[2].op, F, "second")
@@ -67,12 +77,7 @@ test("a release exported before its allocation is merged after it", function()
 end)
 
 test("each thread keeps its own order", function()
-  local merged = tsa1.merge({
-    { op = A, thread = 0, align = 4, owner = 0, object = 0, size = 16 },
-    { op = A, thread = 0, align = 4, owner = 0, object = 1, size = 16 },
-    { op = A, thread = 1, align = 4, owner = 1, object = 0, size = 16 },
-    { op = F, thread = 0, align = 4, owner = 0, object = 1, size = 16 },
-  })
+  local merged = run({ { A, 0, 4, 0, 0, 16 }, { A, 0, 4, 0, 1, 16 }, { A, 1, 4, 1, 0, 16 }, { F, 0, 4, 0, 1, 16 } })
   local seen = {}
   for _, e in ipairs(merged) do
     if e.thread == 0 then seen[#seen + 1] = e.op * 10 + e.object end
@@ -80,12 +85,17 @@ test("each thread keeps its own order", function()
   eq(table.concat(seen, ","), "10,11,21", "thread 0 order")
 end)
 
+test("a release from another thread waits for the owner's reallocations", function()
+  -- Thread 1's release was exported first; thread 0 allocates and then
+  -- reallocates the object, which must both precede the release.
+  local merged, dropped = run({ { F, 1, 4, 0, 0, 108 }, { A, 0, 4, 0, 0, 54 }, { R, 0, 4, 0, 0, 108 } })
+  eq(dropped.unmatched + dropped.cycles, 0, "dropped")
+  eq(#merged, 3, "kept")
+  eq(merged[1].op * 100 + merged[2].op * 10 + merged[3].op, A * 100 + R * 10 + F, "order")
+end)
+
 test("objects the log never allocated are dropped or begin at their reallocation", function()
-  local merged, dropped = tsa1.merge({
-    { op = F, thread = 0, align = 4, owner = 0, object = 7, size = 16 },
-    { op = R, thread = 0, align = 4, owner = 0, object = 8, size = 64 },
-    { op = F, thread = 0, align = 4, owner = 0, object = 8, size = 64 },
-  })
+  local merged, dropped = run({ { F, 0, 4, 0, 7, 16 }, { R, 0, 4, 0, 8, 64 }, { F, 0, 4, 0, 8, 64 } })
   eq(dropped.unmatched, 2, "unmatched")
   eq(#merged, 2, "kept")
   eq(merged[1].op, A, "reallocation became an allocation")
@@ -94,42 +104,45 @@ end)
 
 test("an impossible cycle is broken and counted", function()
   -- Each thread first releases what the other allocates later.
-  local merged, dropped = tsa1.merge({
-    { op = F, thread = 0, align = 4, owner = 1, object = 0, size = 16 },
-    { op = A, thread = 0, align = 4, owner = 0, object = 0, size = 16 },
-    { op = F, thread = 1, align = 4, owner = 0, object = 0, size = 16 },
-    { op = A, thread = 1, align = 4, owner = 1, object = 0, size = 16 },
-  })
+  local merged, dropped = run({ { F, 0, 4, 1, 0, 16 }, { A, 0, 4, 0, 0, 16 }, { F, 1, 4, 0, 0, 16 }, { A, 1, 4, 1, 0, 16 } })
   eq(dropped.cycles, 1, "cycles")
   eq(#merged, 3, "kept")
 end)
 
 test("programs reuse slots and release what is still live", function()
-  local p = tsa1.program({
-    { op = A, thread = 0, align = 4, owner = 0, object = 0, size = 16 },
-    { op = A, thread = 0, align = 4, owner = 0, object = 1, size = 32 },
-    { op = F, thread = 0, align = 4, owner = 0, object = 0, size = 16 },
-    { op = A, thread = 1, align = 4, owner = 1, object = 0, size = 48 },
-    { op = P, thread = 0, align = 0, owner = 0, object = 3, size = 0 },
-    { op = R, thread = 1, align = 4, owner = 1, object = 0, size = 96 },
+  -- One thread, so the merge keeps this order.
+  local _, _, p = run({
+    { A, 0, 4, 0, 0, 16 }, { A, 0, 4, 0, 1, 32 }, { F, 0, 4, 0, 0, 16 },
+    { A, 0, 4, 0, 2, 48 }, { P, 0, 0, 0, 3, 0 }, { R, 0, 4, 0, 2, 96 },
   })
   eq(p.slots, 2, "slots")
-  eq(p.threads, 2, "threads")
-  eq(#p.ops, 7, "operations (phase dropped, two releases appended)")
-  eq(p.ops[4].slot, 0, "freed slot reused")
-  eq(p.ops[5].op, R, "reallocation kept")
+  eq(p.threads, 1, "threads")
+  eq(p.n, 7, "operations (phase dropped, two releases appended)")
+  eq(p.ops[3].slot, 0, "freed slot reused")
+  eq(p.ops[4].op, R, "reallocation kept")
   eq(p.tail, 2, "releases appended")
-  eq(p.ops[6].size, 96, "release uses the latest size")
+  eq(p.ops[5].size, 96, "release uses the latest size")
 end)
 
 test("encoding has the documented layout", function()
-  local s = tsa1.encode({ ops = { { op = A, thread = 0, align = 4, slot = 3, size = 48 } }, slots = 4, threads = 1 }, 1)
-  eq(#s, 24 + 12, "length")
+  local _, _, p = run({ { A, 0, 4, 0, 0, 48 } })
+  local s = tsa1.encode(p, 1)
+  eq(#s, 24 + 2 * 12, "length")
   eq(s:sub(1, 4), "TSR1", "magic")
   eq(s:byte(25), A, "op")
   eq(s:byte(27), 4, "align")
-  eq(s:byte(29), 3, "slot")
   eq(s:byte(33), 48, "size")
+  eq(s:byte(37), F, "appended release")
+end)
+
+test("concatenated programs keep both parts", function()
+  local _, _, p = run({ { A, 0, 4, 0, 0, 48 }, { F, 0, 4, 0, 0, 48 } })
+  local _, _, q = run({ { A, 0, 4, 0, 0, 16 }, { A, 1, 4, 1, 0, 16 } })
+  local c = tsa1.concat(p, q)
+  eq(c.n, 2 + 4, "operations")
+  eq(c.slots, 2, "slots")
+  eq(c.threads, 2, "threads")
+  eq(c.ops[2].size, 16, "second program follows the first")
 end)
 
 for name, f in pairs(decide.tests or {}) do test("decide: " .. name, f) end

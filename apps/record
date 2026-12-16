@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Record the representative applications under the malloc interposer and
+# measure what recording costs each of them. Linux only (glibc).
+#
+# usage: apps/record OUT_DIR [RUNS]
+#
+# Every application and input comes from the flake's pinned nixpkgs, so a
+# rerun records the same programs on the same data. Writes OUT_DIR/NAME.tsa
+# for every workload and OUT_DIR/cost.csv with the process CPU time
+# (task-clock, all threads and children) of each run with and without
+# recording. Recordings are large and are not committed.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+out=${1:?usage: apps/record OUT_DIR [RUNS]}
+runs=${2:-3}
+[ "$(uname -s)" = Linux ] || { echo "apps/record: recording needs Linux with glibc" >&2; exit 1; }
+mkdir -p "$out" || exit 1
+
+build() { nix build --no-link --print-out-paths "$@" | tail -1; }
+abi=$(build .#abi) || exit 1
+rg="$(build --inputs-from . nixpkgs#ripgrep)/bin/rg"
+rustfmt="$(build --inputs-from . nixpkgs#rustfmt)/bin/rustfmt"
+rustsrc=$(build --inputs-from . nixpkgs#rustPlatform.rustLibSrc)
+zig="$(build --inputs-from . nixpkgs#zig_0_17)/bin/zig"
+perf="$(build --inputs-from . nixpkgs#perf)/bin/perf"
+nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
+ziglib="$(dirname "$zig")/../lib/zig"
+preload="$abi/lib/libthunderstralloc_preload.so"
+for f in "$rg" "$rustfmt" "$zig" "$perf" "$preload" "$nixpkgs/pkgs" "$ziglib/std" "$rustsrc/core/src/lib.rs"; do
+    [ -e "$f" ] || { echo "apps/record: missing $f" >&2; exit 1; }
+done
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+# workload NAME [ENV...]: run it, with ENV set for the program only (not
+# for perf or this shell), and a fresh compiler cache under "$scratch/cache".
+workload() {
+    local c="$scratch/cache" name=$1
+    shift
+    case $name in
+    ripgrep-nixpkgs) env "$@" "$rg" --no-config -j 12 -c fetchFromGitHub "$nixpkgs" ;;
+    ripgrep-zig) env "$@" "$rg" --no-config -j 12 -c 'pub fn \w+\(' "$ziglib" ;;
+    # --check exits 1 when it finds code it would reformat.
+    rustfmt-core) env "$@" "$rustfmt" --check --edition 2024 "$rustsrc/core/src/lib.rs" || [ $? = 1 ] ;;
+    rustfmt-alloc) env "$@" "$rustfmt" --check --edition 2024 "$rustsrc/alloc/src/lib.rs" || [ $? = 1 ] ;;
+    zig-tests) env "$@" "$zig" test --test-no-exec --global-cache-dir "$c/g" --cache-dir "$c/l" zig/src/root.zig ;;
+    zig-objcopy) env "$@" "$zig" build-exe -femit-bin="$c/objcopy" --global-cache-dir "$c/g" --cache-dir "$c/l" "$ziglib/compiler/objcopy.zig" ;;
+    *) return 2 ;;
+    esac
+}
+# Pairs: the first of each is chosen on, the second held out.
+workloads=(ripgrep-nixpkgs ripgrep-zig rustfmt-core rustfmt-alloc zig-tests zig-objcopy)
+
+# CPU milliseconds of one run, with "$@" as extra environment.
+measure() {
+    local name=$1
+    shift
+    rm -rf -- "${scratch:?}/cache"
+    "$perf" stat -x, -e task-clock -o "$scratch/stat" -- bash -c "$(declare -f workload); $(declare -p rg rustfmt rustsrc zig nixpkgs ziglib scratch); workload $name $*" >/dev/null 2>"$scratch/stderr" || {
+        echo "apps/record: $name failed:" >&2
+        cat "$scratch/stderr" >&2
+        return 1
+    }
+    awk -F, '/task-clock/ { print $1 }' "$scratch/stat"
+}
+
+export TSA_MAX_EVENTS=$((1 << 27)) TSA_MAX_LIVE=$((1 << 22))
+echo "workload,run,plain_cpu_ms,recorded_cpu_ms" >"$out/cost.csv"
+for name in "${workloads[@]}"; do
+    for run in $(seq 1 "$runs"); do
+        plain=$(measure "$name") || exit 1
+        rm -rf -- "${scratch:?}/rec" && mkdir -p "$scratch/rec"
+        recorded=$(measure "$name" "LD_PRELOAD=$preload" "TSA_RECORD=$scratch/rec/%p.tsa") || exit 1
+        echo "$name,$run,$plain,$recorded" >>"$out/cost.csv"
+        if [ "$run" = 1 ]; then
+            # The program itself is the process with the largest export;
+            # any helper processes it started are recorded separately.
+            biggest=$(ls -S "$scratch/rec" | head -1)
+            [ -n "$biggest" ] || { echo "apps/record: $name wrote no recording" >&2; exit 1; }
+            cp -- "$scratch/rec/$biggest" "$out/$name.tsa" || exit 1
+            echo "$name: $(ls "$scratch/rec" | wc -l) process(es) recorded" >&2
+        fi
+    done
+    echo "$name: done" >&2
+done

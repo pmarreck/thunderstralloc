@@ -292,7 +292,8 @@ fn programMode(io: std.Io, gpa: Allocator, only: ?[]const u8, passes: usize, rou
         if (only) |o| if (!std.mem.eql(u8, o, subject.name)) continue;
         switch (subject.kind) {
             .direct => |a| {
-                if (!std.mem.eql(u8, subject.name, "smp")) continue;
+                // Both controls: SmpAllocator, and libc's malloc, which
+                // programs that link libc often use.
                 @memset(allocators, a);
                 const t = try program.replay(gpa, p, allocators, passes);
                 try printTiming(out, name, subject.name, round, t);

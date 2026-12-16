@@ -2,9 +2,11 @@
 -- Advise on a recorded allocation trace: recommend a policy, stay native,
 -- or abstain. See advisor/README.md.
 --
--- usage: advisor/advise [--lang zig|rust] [--rounds N] [--passes N]
---                       [--split FRACTION | --validate HELD_OUT.tsa]
+-- usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N]
+--                       [--passes N] [--split FRACTION | --validate HELD_OUT.tsa]
 --                       [--bench PATH] TRACE.tsa
+-- CONTROL is the allocator the program uses now: smp (default) or c for
+-- Zig, system for Rust.
 -- Without --bench, the benchmark comes from `nix build .#LANG`, so run it
 -- from the repository root.
 local dir = arg[0]:match("^(.*)/[^/]*$") or "."
@@ -16,7 +18,7 @@ local opts = { lang = "rust", rounds = 5, passes = 3, split = 0.5 }
 local i, trace_path = 1, nil
 while i <= #arg do
   local a = arg[i]
-  if a == "--lang" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench" then
+  if a == "--lang" or a == "--native" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench" then
     opts[a:sub(3)] = assert(arg[i + 1], a .. " needs a value"); i = i + 2
   elseif a:sub(1, 2) == "--" then
     io.stderr:write("unknown option " .. a .. "\n"); os.exit(2)
@@ -34,7 +36,7 @@ local function load(path)
   local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
   local t, err = tsa1.parse(s)
   if not t then io.stderr:write(path .. ": " .. err .. "\n"); os.exit(1) end
-  local merged, dropped = tsa1.merge(t.events)
+  local merged, dropped = tsa1.merge(t)
   t.program, t.dropped = tsa1.program(merged), dropped
   return t
 end
@@ -43,14 +45,10 @@ local trace = load(trace_path)
 local p, split = trace.program, nil
 if opts.validate then
   -- Choose on the whole recorded run; validate on a separate one.
-  local held = load(opts.validate).program
-  local ops = {}
-  for _, o in ipairs(p.ops) do ops[#ops + 1] = o end
-  for _, o in ipairs(held.ops) do ops[#ops + 1] = o end
-  split = #p.ops
-  p = { ops = ops, slots = math.max(p.slots, held.slots), threads = math.max(p.threads, held.threads) }
+  split = p.n
+  p = tsa1.concat(p, load(opts.validate).program)
 else
-  split = math.floor(#p.ops * opts.split)
+  split = math.floor(p.n * opts.split)
 end
 
 local program_path = os.tmpname()
@@ -99,8 +97,17 @@ for round = 0, opts.rounds - 1 do
 end
 os.remove(program_path)
 
-local native = opts.lang == "zig" and "smp" or "system"
-local result = decide.decide({ summary = trace.summary, native = native, rows = rows, memory = memory })
+-- Controls are the allocators a program can use without this library; only
+-- the program's own one is compared, the others are shown as baselines.
+local controls = { smp = true, c = true, system = true }
+local native = opts.native or (opts.lang == "zig" and "smp" or "system")
+if not controls[native] then fail("unknown native control " .. native) end
+local candidates, baselines = {}, {}
+for _, row in ipairs(rows) do
+  if row.subject == native or not controls[row.subject] then candidates[#candidates + 1] = row
+  else baselines[#baselines + 1] = row end
+end
+local result = decide.decide({ summary = trace.summary, native = native, rows = candidates, memory = memory })
 
 -- Recording cost on this host for this program: recording over native.
 local function per_op(list, subject)
@@ -115,6 +122,19 @@ local function per_op(list, subject)
   return by
 end
 local nat, rec = per_op(rows, native), per_op(recording, "recording")
+for subject in pairs(controls) do
+  local other = per_op(baselines, subject)
+  local ratios = {}
+  for r, n in pairs(nat) do
+    local o = other[r]
+    if o and o.ops > 0 then ratios[#ratios + 1] = (n.cpu / n.ops) / (o.cpu / o.ops) end
+  end
+  table.sort(ratios)
+  if #ratios > 0 then
+    result.baselines = result.baselines or {}
+    result.baselines[#result.baselines + 1] = ("%s: median ratio %.2f against %s"):format(subject, ratios[math.floor((#ratios + 1) / 2)], native)
+  end
+end
 local costs = {}
 for r, n in pairs(nat) do
   local c = rec[r]
@@ -124,7 +144,7 @@ table.sort(costs, function(a, b) return a.ns < b.ns end)
 
 local s = trace.summary
 print(("Trace: %s (%d allocations, %d threads, live peak %.0f KiB)"):format(trace_path, s.allocs, s.threads, s.peak_live_bytes / 1024))
-print(("Replay: %s, %d rounds of %d passes, %d operations, %s"):format(opts.lang, opts.rounds, opts.passes, #p.ops,
+print(("Replay: %s, %d rounds of %d passes, %d operations, %s"):format(opts.lang, opts.rounds, opts.passes, p.n,
   opts.validate and ("held-out run " .. opts.validate) or ("held-out last %.0f%%"):format((1 - opts.split) * 100)))
 if trace.dropped.unmatched + trace.dropped.cycles > 0 then
   print(("Merge: %d unmatched and %d impossible events dropped"):format(trace.dropped.unmatched, trace.dropped.cycles))
@@ -138,6 +158,7 @@ for _, c in ipairs(result.candidates) do
   print(("  %-11s median %.2f (rounds %.2f to %.2f), peak idle %.0f KiB%s"):format(c.subject, c.choose.median or 0, c.choose.low, c.choose.high,
     (m.peak_idle_bytes or 0) / 1024, c.within_budget and "" or " (over budget)"))
 end
+for _, b in ipairs(result.baselines or {}) do print("Other control " .. b) end
 if #costs > 0 then
   local mid = costs[math.floor((#costs + 1) / 2)]
   print(("Recording cost on this host: %.1f ns per operation over native (%.2f times), median of %d rounds"):format(mid.ns, mid.factor, #costs))
