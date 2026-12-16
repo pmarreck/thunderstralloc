@@ -209,3 +209,43 @@ ignoring the lane's pending change (counters). With the shard limit
 ignored, the first run hung in an unbounded probe loop; the shard's probe
 loops are now bounded by its size, the mutant fails on an assertion
 instead, and `./test` runs each test executable under a hang backstop.
+
+## Advisor evidence
+
+`advisor/` (LuaJIT): `tsa1.lua` reads TSA1 and builds TSR1 replay programs;
+`decide.lua` holds the rule; `advise` runs a language's benchmark in
+program mode and reports. Each benchmark replays programs with one cache
+per recorded thread and also replays them through the recording adapter,
+so every report states what recording costs on this host for this program.
+
+- `advisor/test.lua` (in `./test`): parsing, refusal of truncated input,
+  the causal merge (a release exported before its allocation, per-thread
+  order, unlogged objects, an impossible cycle), slot reuse, the encoding,
+  and nine decision cases on fixed measurements.
+- The advisor first ignored a failing benchmark: LuaJIT's popen close does
+  not report exit status, so a stale binary produced no rows and the run
+  abstained as if that were a finding. It now fails on a nonzero status or
+  an empty round.
+- `./test` exports a recording and advises on it with both languages'
+  replays, requiring a decision and a recording cost but no particular
+  outcome.
+
+First outcomes, x86-64 Linux, fixture recordings validated on a recording
+with another seed, three rounds of two passes:
+
+| Trace | Language | Outcome | Chosen ratio | Held-out ratio | Recording cost |
+|---|---|---|---:|---:|---:|
+| uniform | Zig | stay native (best within budget 0.94) | | | 32 ns/op (4.6 times) |
+| uniform | Rust | recommend powcap | 3.68 | 3.93 | 35 ns/op (2.0 times) |
+| phase | Rust | recommend powcap | 2.35 | 2.39 | 43 ns/op (1.9 times) |
+
+quarter64 was faster for Rust (about 5 times) but held more idle memory
+than the default budget, a quarter of the recorded live peak.
+
+Open: for Zig quarter64 on uniform, program replay gives 0.97 against
+SmpAllocator where the fixture benchmark gives 1.15 on the same sequence.
+Cycles per operation in program replay favor quarter64 by about 6%, and
+repeated identical runs varied 10 to 25% while the host carried a load
+average near 20 (another process on 27 cores, including the pinned CPU's
+SMT sibling). Re-measure on a quiet host before drawing conclusions from
+Zig ratios near 1.

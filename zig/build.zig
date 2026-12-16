@@ -102,7 +102,20 @@ pub fn build(b: *std.Build) void {
     });
     b.getInstallStep().dependOn(&b.addInstallArtifact(record_tests, libexec).step);
 
+    // The advisor's program replay, tested on its own.
+    const bench_tests = b.addTest(.{
+        .name = "zig-unit-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/program.zig"),
+            .target = target,
+            .optimize = test_optimize,
+            .link_libc = true,
+        }),
+    });
+    b.getInstallStep().dependOn(&b.addInstallArtifact(bench_tests, libexec).step);
+
     const test_step = b.step("test", "Run Zig unit tests");
+    test_step.dependOn(&b.addRunArtifact(bench_tests).step);
     test_step.dependOn(&b.addRunArtifact(record_tests).step);
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     test_step.dependOn(&b.addRunArtifact(runner_tests).step);

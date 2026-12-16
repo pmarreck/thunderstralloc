@@ -11,6 +11,7 @@
 const std = @import("std");
 const tsa = @import("thunderstralloc");
 const record = @import("thunderstralloc_record");
+const program = @import("program.zig");
 
 const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
@@ -246,7 +247,7 @@ fn fnv1a(bytes: []const u8) u64 {
 /// Replay each trace once through the recording adapter over SmpAllocator
 /// and print a hash of the export, which must equal the Rust adapter's byte
 /// for byte, plus counters checked against the trace.
-fn recordMode(io: std.Io, gpa: Allocator, paths: []const []const u8, out: *std.Io.Writer) !void {
+fn recordMode(io: std.Io, gpa: Allocator, export_dir: ?[]const u8, paths: []const []const u8, out: *std.Io.Writer) !void {
     for (paths) |path| {
         const events = try loadTrace(io, gpa, path);
         defer gpa.free(events);
@@ -262,22 +263,111 @@ fn recordMode(io: std.Io, gpa: Allocator, paths: []const []const u8, out: *std.I
         if (s.peak_live_bytes != requestedPeak(events)) return error.PeakLiveBytes;
         const bytes = try r.exportAlloc(gpa);
         defer gpa.free(bytes);
+        if (export_dir) |dir| {
+            const file = try std.fmt.allocPrint(gpa, "{s}/{s}.tsa", .{ dir, traceName(path) });
+            defer gpa.free(file);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = bytes });
+        }
         try out.print("{s},{x:0>16},{d},{d},{d},{d}\n", .{ traceName(path), fnv1a(bytes), s.allocs, s.peak_live_bytes, s.peak_live_blocks, s.events });
     }
+}
+
+/// Replay an advisor program through the native control and every policy,
+/// one cache per recorded thread. Prints, per subject, CPU for the part to
+/// choose on and the held-out part, then (policies) peak idle bytes summed
+/// over caches and peak bytes held from a counting backing, from one more
+/// untimed pass.
+fn programMode(io: std.Io, gpa: Allocator, only: ?[]const u8, passes: usize, round: usize, path: []const u8, out: *std.Io.Writer) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 30));
+    defer gpa.free(bytes);
+    const p = try program.parse(gpa, bytes);
+    defer gpa.free(p.ops);
+    const allocators = try gpa.alloc(Allocator, p.threads);
+    defer gpa.free(allocators);
+    const caches = try gpa.alloc(tsa.Cache, p.threads);
+    defer gpa.free(caches);
+    const name = traceName(path);
+    for (0..subjects.len) |j| {
+        const subject = subjects[(j * stride + round) % subjects.len];
+        if (only) |o| if (!std.mem.eql(u8, o, subject.name)) continue;
+        switch (subject.kind) {
+            .direct => |a| {
+                if (!std.mem.eql(u8, subject.name, "smp")) continue;
+                @memset(allocators, a);
+                const t = try program.replay(gpa, p, allocators, passes);
+                try printTiming(out, name, subject.name, round, t);
+            },
+            .policy => |policy| {
+                const pool = try tsa.Pool.init(std.heap.smp_allocator, policy);
+                for (caches, allocators) |*c, *a| {
+                    c.* = tsa.Cache.init(&pool);
+                    a.* = c.allocator();
+                }
+                const t = try program.replay(gpa, p, allocators, passes);
+                for (caches) |*c| c.deinit();
+                try printTiming(out, name, subject.name, round, t);
+
+                var held: Held = .{ .inner = std.heap.smp_allocator };
+                const counted = try tsa.Pool.init(held.allocator(), policy);
+                for (caches, allocators) |*c, *a| {
+                    c.* = tsa.Cache.init(&counted);
+                    a.* = c.allocator();
+                }
+                _ = try program.replay(gpa, p, allocators, 0);
+                var idle: u64 = 0;
+                for (caches) |*c| idle += c.stats.peak_idle_bytes;
+                for (caches) |*c| c.deinit();
+                try out.print("zig,{s},{s},{d},memory,0,0,{d},{d}\n", .{ name, subject.name, round, idle, held.peak.load(.monotonic) });
+            },
+            .recording => |child| {
+                // What recording costs on this host for this program: every
+                // operation recorded through the C interface.
+                const events = 2 * (passes + 1) * p.ops.len + 1;
+                var config = record.default_config;
+                config.max_events = @min(events, 1 << 31);
+                config.max_live = @as(u64, p.slots) + 64;
+                var r = try record.Recorder.init(std.heap.page_allocator, config);
+                defer r.deinit();
+                var recording: record.Recording = .init(child);
+                recording.start(&r);
+                @memset(allocators, recording.allocator());
+                const t = try program.replay(gpa, p, allocators, passes);
+                try printTiming(out, name, subject.name, round, t);
+            },
+            .buddy => continue,
+        }
+        try out.flush();
+    }
+}
+
+fn printTiming(out: *std.Io.Writer, name: []const u8, subject: []const u8, round: usize, t: program.Timing) !void {
+    try out.print("zig,{s},{s},{d},choose,{d},{d},0,0\n", .{ name, subject, round, t.choose.ops, t.choose.cpu_ns });
+    try out.print("zig,{s},{s},{d},validate,{d},{d},0,0\n", .{ name, subject, round, t.validate.ops, t.validate.cpu_ns });
 }
 
 pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len == 5 and std.mem.eql(u8, args[1], "program")) {
+        var buf: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &buf);
+        const passes = try std.fmt.parseInt(usize, args[2], 10);
+        const round = try std.fmt.parseInt(usize, args[3], 10);
+        try programMode(init.io, gpa, init.environ_map.get("BENCH_ONLY"), passes, round, args[4], &stdout.interface);
+        return stdout.interface.flush();
+    }
     if (args.len >= 2 and std.mem.eql(u8, args[1], "record")) {
         var buf: [4096]u8 = undefined;
         var stdout = std.Io.File.stdout().writerStreaming(init.io, &buf);
-        try recordMode(init.io, gpa, args[2..], &stdout.interface);
+        // record [--export DIR] TRACE...: also write each export as DIR/NAME.tsa.
+        const export_dir: ?[]const u8 = if (args.len >= 4 and std.mem.eql(u8, args[2], "--export")) args[3] else null;
+        try recordMode(init.io, gpa, export_dir, args[if (export_dir == null) 2 else 4..], &stdout.interface);
         return stdout.interface.flush();
     }
     if (args.len < 6) {
         std.debug.print("usage: thunderstralloc-bench-zig cpu|memory WORKERS PASSES ROUND TRACE...\n", .{});
-        std.debug.print("       thunderstralloc-bench-zig record TRACE...\n", .{});
+        std.debug.print("       thunderstralloc-bench-zig record [--export DIR] TRACE...\n", .{});
+        std.debug.print("       thunderstralloc-bench-zig program PASSES ROUND PROGRAM.tsr\n", .{});
         std.process.exit(2);
     }
     const memory = std.mem.eql(u8, args[1], "memory");

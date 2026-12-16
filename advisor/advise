@@ -1,0 +1,144 @@
+#!/usr/bin/env luajit
+-- Advise on a recorded allocation trace: recommend a policy, stay native,
+-- or abstain. See advisor/README.md.
+--
+-- usage: advisor/advise [--lang zig|rust] [--rounds N] [--passes N]
+--                       [--split FRACTION | --validate HELD_OUT.tsa]
+--                       [--bench PATH] TRACE.tsa
+-- Without --bench, the benchmark comes from `nix build .#LANG`, so run it
+-- from the repository root.
+local dir = arg[0]:match("^(.*)/[^/]*$") or "."
+package.path = dir .. "/?.lua;" .. package.path
+local tsa1 = require("tsa1")
+local decide = require("decide")
+
+local opts = { lang = "rust", rounds = 5, passes = 3, split = 0.5 }
+local i, trace_path = 1, nil
+while i <= #arg do
+  local a = arg[i]
+  if a == "--lang" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench" then
+    opts[a:sub(3)] = assert(arg[i + 1], a .. " needs a value"); i = i + 2
+  elseif a:sub(1, 2) == "--" then
+    io.stderr:write("unknown option " .. a .. "\n"); os.exit(2)
+  else
+    trace_path = a; i = i + 1
+  end
+end
+if not trace_path or (opts.lang ~= "zig" and opts.lang ~= "rust") then
+  io.stderr:write("usage: advisor/advise [--lang zig|rust] [--rounds N] [--passes N] [--split F | --validate HELD_OUT.tsa] [--bench PATH] TRACE.tsa\n")
+  os.exit(2)
+end
+opts.rounds, opts.passes, opts.split = tonumber(opts.rounds), tonumber(opts.passes), tonumber(opts.split)
+
+local function load(path)
+  local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
+  local t, err = tsa1.parse(s)
+  if not t then io.stderr:write(path .. ": " .. err .. "\n"); os.exit(1) end
+  local merged, dropped = tsa1.merge(t.events)
+  t.program, t.dropped = tsa1.program(merged), dropped
+  return t
+end
+
+local trace = load(trace_path)
+local p, split = trace.program, nil
+if opts.validate then
+  -- Choose on the whole recorded run; validate on a separate one.
+  local held = load(opts.validate).program
+  local ops = {}
+  for _, o in ipairs(p.ops) do ops[#ops + 1] = o end
+  for _, o in ipairs(held.ops) do ops[#ops + 1] = o end
+  split = #p.ops
+  p = { ops = ops, slots = math.max(p.slots, held.slots), threads = math.max(p.threads, held.threads) }
+else
+  split = math.floor(#p.ops * opts.split)
+end
+
+local program_path = os.tmpname()
+do
+  local f = assert(io.open(program_path, "wb"))
+  f:write(tsa1.encode(p, split)); f:close()
+end
+
+local bench = opts.bench
+if not bench then
+  local h = assert(io.popen("nix build --no-link --print-out-paths .#" .. opts.lang))
+  local out = h:read("l"); h:close()
+  assert(out and out ~= "", "nix build produced no output")
+  bench = out .. (opts.lang == "zig" and "/bin/thunderstralloc-bench-zig" or "/bin/thunderstralloc-bench")
+end
+
+local rows, memory, recording = {}, {}, {}
+local function fail(msg)
+  os.remove(program_path)
+  io.stderr:write(msg .. "\n")
+  os.exit(1)
+end
+for round = 0, opts.rounds - 1 do
+  -- LuaJIT's popen close does not report the exit status, so the shell does.
+  local h = assert(io.popen(("%q program %d %d %q; echo \"exit=$?\""):format(bench, opts.passes, round, program_path)))
+  local status, count = nil, 0
+  for line in h:lines() do
+    local _, _, subject, r, part, ops, cpu, idle, held = line:match("^([^,]*),([^,]*),([^,]*),(%d+),(%a+),(%d+),(%d+),(%d+),(%d+)$")
+    if line:match("^exit=%d+$") then status = tonumber(line:sub(6)); subject = nil end
+    if not subject and not status then fail("unexpected benchmark output: " .. line) end
+    if subject then count = count + 1 end
+    if not subject then
+      -- the exit line
+    elseif part == "memory" then
+      local m = memory[subject] or { peak_idle_bytes = 0, peak_held_bytes = 0 }
+      m.peak_idle_bytes = math.max(m.peak_idle_bytes, tonumber(idle))
+      m.peak_held_bytes = math.max(m.peak_held_bytes, tonumber(held))
+      memory[subject] = m
+    else
+      local row = { subject = subject, part = part, round = tonumber(r), ops = tonumber(ops), cpu_ns = tonumber(cpu) }
+      if subject == "recording" then recording[#recording + 1] = row else rows[#rows + 1] = row end
+    end
+  end
+  h:close()
+  if status ~= 0 or count == 0 then fail(("the benchmark failed in round %d (status %s, %d rows)"):format(round, tostring(status), count)) end
+end
+os.remove(program_path)
+
+local native = opts.lang == "zig" and "smp" or "system"
+local result = decide.decide({ summary = trace.summary, native = native, rows = rows, memory = memory })
+
+-- Recording cost on this host for this program: recording over native.
+local function per_op(list, subject)
+  local by = {}
+  for _, row in ipairs(list) do
+    if row.subject == subject then
+      local c = by[row.round] or { cpu = 0, ops = 0 }
+      c.cpu, c.ops = c.cpu + row.cpu_ns, c.ops + row.ops
+      by[row.round] = c
+    end
+  end
+  return by
+end
+local nat, rec = per_op(rows, native), per_op(recording, "recording")
+local costs = {}
+for r, n in pairs(nat) do
+  local c = rec[r]
+  if c and c.ops > 0 and n.ops > 0 then costs[#costs + 1] = { ns = c.cpu / c.ops - n.cpu / n.ops, factor = (c.cpu / c.ops) / (n.cpu / n.ops) } end
+end
+table.sort(costs, function(a, b) return a.ns < b.ns end)
+
+local s = trace.summary
+print(("Trace: %s (%d allocations, %d threads, live peak %.0f KiB)"):format(trace_path, s.allocs, s.threads, s.peak_live_bytes / 1024))
+print(("Replay: %s, %d rounds of %d passes, %d operations, %s"):format(opts.lang, opts.rounds, opts.passes, #p.ops,
+  opts.validate and ("held-out run " .. opts.validate) or ("held-out last %.0f%%"):format((1 - opts.split) * 100)))
+if trace.dropped.unmatched + trace.dropped.cycles > 0 then
+  print(("Merge: %d unmatched and %d impossible events dropped"):format(trace.dropped.unmatched, trace.dropped.cycles))
+end
+print(("Outcome: %s%s"):format(result.outcome, result.policy and result.outcome == "recommend" and (" " .. result.policy) or ""))
+for _, r in ipairs(result.reasons) do print("  " .. r) end
+for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
+print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
+for _, c in ipairs(result.candidates) do
+  local m = c.memory
+  print(("  %-11s median %.2f (rounds %.2f to %.2f), peak idle %.0f KiB%s"):format(c.subject, c.choose.median or 0, c.choose.low, c.choose.high,
+    (m.peak_idle_bytes or 0) / 1024, c.within_budget and "" or " (over budget)"))
+end
+if #costs > 0 then
+  local mid = costs[math.floor((#costs + 1) / 2)]
+  print(("Recording cost on this host: %.1f ns per operation over native (%.2f times), median of %d rounds"):format(mid.ns, mid.factor, #costs))
+end

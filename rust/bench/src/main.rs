@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use thunderstralloc::{BuddyStats, Cache, FibBuddy, Policy, Pool, Stats, ThreadCached};
 use thunderstralloc_record::{Config as RecordConfig, Recorded, Recorder};
 
+mod program;
+
 #[derive(Clone, Copy)]
 struct Event {
     slot: u16,
@@ -352,14 +354,95 @@ fn record_mode(paths: &[String]) {
     }
 }
 
+/// Replay an advisor program through the native control, the recording
+/// adapter and every policy, one cache per recorded thread. Prints CPU for
+/// the part to choose on and the held-out part, then (policies) peak idle
+/// bytes summed over caches and peak bytes held, from one untimed pass.
+fn program_mode(passes: usize, round: usize, path: &str) {
+    let bytes = std::fs::read(path).expect("program");
+    let p = program::parse(&bytes).expect("program");
+    let name = path.rsplit('/').next().unwrap().trim_end_matches(".tsr");
+    let only = std::env::var("BENCH_ONLY").ok();
+    let threads = p.threads as usize;
+    let print = |subject: &str, t: program::Timing| {
+        println!(
+            "rust,{name},{subject},{round},choose,{},{},0,0",
+            t.choose.ops, t.choose.cpu_ns
+        );
+        println!(
+            "rust,{name},{subject},{round},validate,{},{},0,0",
+            t.validate.ops, t.validate.cpu_ns
+        );
+    };
+    for j in 0..SUBJECTS.len() {
+        let (subject, kind) = SUBJECTS[(j * STRIDE + round) % SUBJECTS.len()];
+        if only.as_deref().is_some_and(|o| o != subject) {
+            continue;
+        }
+        match kind {
+            Kind::System => print(
+                subject,
+                program::replay(&mut program::Global(&System), &p, passes, thread_cpu_ns),
+            ),
+            Kind::Recording => {
+                let events = (2 * (passes + 1) * p.ops.len() + 1) as u64;
+                let recorder = Recorder::new(RecordConfig {
+                    max_events: events.min(1 << 31),
+                    max_live: p.slots as u64 + 64,
+                    ..RecordConfig::default()
+                })
+                .expect("recorder");
+                let recorded = Recorded::new(System, &recorder);
+                print(
+                    subject,
+                    program::replay(&mut program::Global(&recorded), &p, passes, thread_cpu_ns),
+                );
+            }
+            Kind::Policy(policy) => {
+                let pool = Pool::new(Held::default(), policy).expect("policy");
+                let mut caches = program::Caches((0..threads).map(|_| Cache::new(&pool)).collect());
+                print(
+                    subject,
+                    program::replay(&mut caches, &p, passes, thread_cpu_ns),
+                );
+                drop(caches);
+                let counted = Pool::new(
+                    Held {
+                        counting: true,
+                        ..Held::default()
+                    },
+                    policy,
+                )
+                .expect("policy");
+                let mut caches =
+                    program::Caches((0..threads).map(|_| Cache::new(&counted)).collect());
+                program::replay(&mut caches, &p, 0, thread_cpu_ns);
+                let idle: u64 = caches.0.iter().map(|c| c.stats().peak_idle_bytes).sum();
+                drop(caches);
+                let held = counted.backing().peak.load(Relaxed);
+                println!("rust,{name},{subject},{round},memory,0,0,{idle},{held}");
+            }
+            Kind::ThreadCached | Kind::Buddy(_) => continue,
+        }
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a.get(1).is_some_and(|m| m == "record") {
         return record_mode(&a[2..]);
     }
+    if a.len() == 5 && a[1] == "program" {
+        return program_mode(
+            a[2].parse().expect("PASSES"),
+            a[3].parse().expect("ROUND"),
+            &a[4],
+        );
+    }
     if a.len() < 6 {
         eprintln!("usage: thunderstralloc-bench cpu|memory WORKERS PASSES ROUND TRACE...");
         eprintln!("       thunderstralloc-bench record TRACE...");
+        eprintln!("       thunderstralloc-bench program PASSES ROUND PROGRAM.tsr");
         std::process::exit(2);
     }
     let memory = match a[1].as_str() {

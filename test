@@ -18,7 +18,7 @@ fail() {
 
 echo "== prepare (nix build)"
 time {
-    outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi)
+    outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi .#luajit)
 }
 if [ -z "${outputs:-}" ]; then
     echo "FAIL: nix build produced no outputs" >&2
@@ -27,6 +27,7 @@ fi
 zig_out=$(sed -n 1p <<<"$outputs")
 rust_out=$(sed -n 2p <<<"$outputs")
 abi_out=$(sed -n 3p <<<"$outputs")
+luajit="$(sed -n 4p <<<"$outputs")/bin/luajit"
 
 run_suite() {
     local label=$1
@@ -42,9 +43,12 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
     run_suite "$(basename "$exe")" "$exe"
     ran=$((ran + 1))
 done
-# Zig library, runner, recorder and adapter; Rust library, runner, benchmark,
-# lifetime, global, adapter and adapter-global tests; the C ABI consumer.
-[ "$ran" -ge 12 ] || fail "expected at least 12 test executables, ran $ran"
+# Zig library, runner, recorder, adapter and program replay; Rust library,
+# runner, benchmark, lifetime, global, adapter and adapter-global tests; the
+# C ABI consumer.
+[ "$ran" -ge 13 ] || fail "expected at least 13 test executables, ran $ran"
+
+run_suite "advisor" "$luajit" advisor/test.lua
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.
@@ -82,6 +86,18 @@ time {
 echo "$zig_rec"
 [ "$(grep -c . <<<"$zig_rec")" -eq "${#record_traces[@]}" ] || fail "zig record mode printed no line for some trace"
 [ "$zig_rec" = "$rust_rec" ] || { fail "zig and rust recordings differ"; diff <(echo "$zig_rec") <(echo "$rust_rec") >&2; }
+
+# The advisor end to end: export a recording, then advise on it with each
+# language's replay. Outcomes depend on the host, so only a decision is
+# required, never a particular one.
+echo "== advisor end to end"
+"$zig_out/bin/thunderstralloc-bench-zig" record --export "$scratch" fixtures/traces/uniform-211.bin >/dev/null || fail "export a recording"
+for lang in zig rust; do
+    if [ "$lang" = zig ]; then bench="$zig_out/bin/thunderstralloc-bench-zig"; else bench="$rust_out/bin/thunderstralloc-bench"; fi
+    report=$(timeout 600 "$luajit" advisor/advise --lang "$lang" --bench "$bench" --rounds 3 --passes 1 "$scratch/uniform-211.tsa") || fail "advise with $lang replay"
+    grep -E '^Outcome: (recommend|stay-native|abstain)' <<<"$report" || fail "advise with $lang replay printed no decision"
+    grep -q '^Recording cost on this host' <<<"$report" || fail "advise with $lang replay printed no recording cost"
+done
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures failure(s)" >&2

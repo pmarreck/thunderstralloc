@@ -14,6 +14,8 @@
         let p = build pkgs;
         in {
           inherit (p) analysis zig rust abi;
+          # The advisor and analysis scripts run on this pinned LuaJIT.
+          inherit (pkgs) luajit;
           default = p.all;
         });
 
