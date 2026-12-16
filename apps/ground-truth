@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Check an advisor recommendation against the program itself: run each Zig
+# compiler workload from apps/record with the compiler as shipped (libc's
+# malloc) and as rebuilt with the recommended allocator (SmpAllocator,
+# nix/ground-truth.nix), and compare process CPU time and peak resident
+# memory.
+#
+# usage: apps/ground-truth OUT_DIR [RUNS]
+#
+# CPU is user plus system time of the whole process tree (GNU time, from
+# rusage). The two builds alternate, in reversed order on every other run,
+# each with a fresh compiler cache. Elapsed time is not measured.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+out=${1:?usage: apps/ground-truth OUT_DIR [RUNS]}
+runs=${2:-5}
+mkdir -p "$out" || exit 1
+
+build() { nix build --no-link --print-out-paths "$@" | tail -1; }
+stock="$(build --inputs-from . nixpkgs#zig_0_17)/bin/zig" || exit 1
+smp="$(build .#zig-compiler-smp)/bin/zig" || exit 1
+gnutime="$(build --inputs-from . nixpkgs#time)/bin/time" || exit 1
+luajit="$(build .#luajit)/bin/luajit" || exit 1
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+# workload ZIG NAME: one workload with a fresh cache, as apps/record runs it.
+workload() {
+    local zig=$1 c="$scratch/cache"
+    local lib
+    lib="$(dirname "$zig")/../lib/zig"
+    case $2 in
+    zig-tests) "$zig" test --test-no-exec --global-cache-dir "$c/g" --cache-dir "$c/l" zig/src/root.zig ;;
+    zig-objcopy) "$zig" build-exe -femit-bin="$c/objcopy" --global-cache-dir "$c/g" --cache-dir "$c/l" "$lib/compiler/objcopy.zig" ;;
+    *) return 2 ;;
+    esac
+}
+
+{
+    echo "# commit $(git rev-parse --short=6 HEAD), $(uname -sm)"
+    echo "workload,build,run,user_s,system_s,max_rss"
+} >"$out/ground-truth.csv"
+for name in zig-tests zig-objcopy; do
+    for run in $(seq 1 "$runs"); do
+        order=(stock smp)
+        [ $((run % 2)) = 0 ] && order=(smp stock)
+        for which in "${order[@]}"; do
+            zig=$stock
+            [ "$which" = smp ] && zig=$smp
+            rm -rf -- "${scratch:?}/cache"
+            "$gnutime" -f "%U,%S,%M" -o "$scratch/time" \
+                bash -c "$(declare -f workload); $(declare -p scratch); workload $zig $name" >/dev/null 2>"$scratch/stderr" || {
+                echo "apps/ground-truth: $name with $which failed:" >&2
+                cat "$scratch/stderr" >&2
+                exit 1
+            }
+            echo "$name,$which,$run,$(tail -1 "$scratch/time")" >>"$out/ground-truth.csv"
+        done
+    done
+    echo "$name: done" >&2
+done
+
+"$luajit" - "$out/ground-truth.csv" <<'EOF'
+local cpu, rss = {}, {}
+for line in io.lines(arg[1]) do
+  local name, which, _, user, sys, maxrss = line:match("^([%w-]+),(%a+),(%d+),([%d.]+),([%d.]+),(%d+)$")
+  if name then
+    cpu[name] = cpu[name] or { stock = {}, smp = {} }
+    rss[name] = rss[name] or { stock = {}, smp = {} }
+    table.insert(cpu[name][which], tonumber(user) + tonumber(sys))
+    table.insert(rss[name][which], tonumber(maxrss))
+  end
+end
+local function median(xs)
+  table.sort(xs)
+  return xs[math.floor((#xs + 1) / 2)]
+end
+for _, name in ipairs({ "zig-tests", "zig-objcopy" }) do
+  local c, r = cpu[name], rss[name]
+  print(("%-11s CPU: libc malloc %.2f s, SmpAllocator %.2f s (%.2f times cheaper); peak RSS %d against %d (%.2f times), medians of %d runs"):format(
+    name, median(c.stock), median(c.smp), median(c.stock) / median(c.smp), median(r.stock), median(r.smp), median(r.smp) / median(r.stock), #c.stock))
+end
+EOF

@@ -17,7 +17,7 @@
           # The advisor and analysis scripts run on this pinned LuaJIT.
           inherit (pkgs) luajit;
           default = p.all;
-        });
+        } // import ./nix/ground-truth.nix { inherit pkgs; });
 
       # Each check runs the prepared test executables. ./test runs the same
       # executables directly so every invocation produces fresh evidence.
