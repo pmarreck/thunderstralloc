@@ -91,7 +91,7 @@ impl Policy {
     };
 
     /// True when the policy can hold any idle block.
-    pub fn caches(&self) -> bool {
+    pub const fn caches(&self) -> bool {
         self.last || self.blocks_per_class > 0
     }
 }
@@ -105,8 +105,12 @@ pub struct Pool<B: GlobalAlloc = System> {
 }
 
 impl<B: GlobalAlloc> Pool<B> {
-    pub fn new(backing: B, policy: Policy) -> Result<Self, PolicyError> {
+    /// Usable in constants and statics.
+    pub const fn new(backing: B, policy: Policy) -> Result<Self, PolicyError> {
         if policy.max_size > classes::MAX_UNITS as usize * UNIT {
+            // A const fn cannot run a generic destructor; the caller's
+            // backing value is simply not kept.
+            std::mem::forget(backing);
             return Err(PolicyError);
         }
         let mut pool = Self {
@@ -119,13 +123,16 @@ impl<B: GlobalAlloc> Pool<B> {
             return Ok(pool);
         }
         pool.max_units = classes::units_for(policy.max_size);
-        for i in 0..classes::count(policy.spacing, pool.max_units) {
+        let classes = classes::count(policy.spacing, pool.max_units);
+        let mut i = 0;
+        while i < classes {
             let bytes = classes::capacity(policy.spacing, i as u8) as usize * UNIT;
             let mut limit = policy.blocks_per_class as usize;
-            if policy.bytes_per_class != 0 {
-                limit = limit.min(policy.bytes_per_class / bytes);
+            if policy.bytes_per_class != 0 && policy.bytes_per_class / bytes < limit {
+                limit = policy.bytes_per_class / bytes;
             }
             pool.limits[i] = limit as u16;
+            i += 1;
         }
         Ok(pool)
     }

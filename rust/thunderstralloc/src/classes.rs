@@ -26,14 +26,14 @@ pub enum Spacing {
 }
 
 /// Units needed for `len` bytes. Requires `1 <= len <= MAX_UNITS * UNIT`.
-pub fn units_for(len: usize) -> u32 {
+pub const fn units_for(len: usize) -> u32 {
     debug_assert!(len >= 1 && len <= MAX_UNITS as usize * UNIT);
     len.div_ceil(UNIT) as u32
 }
 
 /// Index of the smallest class whose capacity holds `units`.
-pub fn index(spacing: Spacing, units: u32) -> u8 {
-    debug_assert!((1..=MAX_UNITS).contains(&units));
+pub const fn index(spacing: Spacing, units: u32) -> u8 {
+    debug_assert!(units >= 1 && units <= MAX_UNITS);
     match spacing {
         Spacing::Pow2 => (32 - (units - 1).leading_zeros()) as u8,
         Spacing::Quarter => quarter_index(units),
@@ -42,7 +42,7 @@ pub fn index(spacing: Spacing, units: u32) -> u8 {
 }
 
 /// Capacity in units of class `i`.
-pub fn capacity(spacing: Spacing, i: u8) -> u32 {
+pub const fn capacity(spacing: Spacing, i: u8) -> u32 {
     match spacing {
         Spacing::Pow2 => 1 << i,
         Spacing::Quarter => quarter_capacity(i),
@@ -51,11 +51,11 @@ pub fn capacity(spacing: Spacing, i: u8) -> u32 {
 }
 
 /// Number of classes needed to cover requests up to `units`.
-pub fn count(spacing: Spacing, units: u32) -> usize {
+pub const fn count(spacing: Spacing, units: u32) -> usize {
     index(spacing, units) as usize + 1
 }
 
-fn quarter_index(units: u32) -> u8 {
+const fn quarter_index(units: u32) -> u8 {
     if units <= 4 {
         return (units - 1) as u8;
     }
@@ -64,7 +64,7 @@ fn quarter_index(units: u32) -> u8 {
     (4 + (k - 2) * 4 + (sub - 1)) as u8
 }
 
-fn quarter_capacity(i: u8) -> u32 {
+const fn quarter_capacity(i: u8) -> u32 {
     if i < 4 {
         return i as u32 + 1;
     }
@@ -86,7 +86,7 @@ const FIBONACCI_CAPS: [u32; MAX_CLASSES] = {
     caps
 };
 
-fn fibonacci_index(units: u32) -> u8 {
+const fn fibonacci_index(units: u32) -> u8 {
     let mut i = 0;
     while FIBONACCI_CAPS[i] < units {
         i += 1;

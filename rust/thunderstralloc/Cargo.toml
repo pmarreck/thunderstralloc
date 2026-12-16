@@ -7,3 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+
+# Installs ThreadCached as the program's global allocator and compares live
+# counts with baselines, so it runs as its own single-threaded main.
+[[test]]
+name = "global"
+harness = false
