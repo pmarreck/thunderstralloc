@@ -8,109 +8,14 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
-failures=0
 TIMEFORMAT='   %R s elapsed, %U s user, %S s system'
-
-fail() {
-    echo "FAIL: $*" >&2
-    failures=$((failures + 1))
-}
-
 echo "== prepare (nix build)"
 time {
     outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi .#luajit)
 }
-if [ -z "${outputs:-}" ]; then
-    echo "FAIL: nix build produced no outputs" >&2
+if [ "$?" -ne 0 ] || [ "$(grep -c . <<<"$outputs")" -ne 4 ]; then
+    echo "FAIL: nix build must succeed and provide all four outputs" >&2
     exit 1
 fi
-zig_out=$(sed -n 1p <<<"$outputs")
-rust_out=$(sed -n 2p <<<"$outputs")
-abi_out=$(sed -n 3p <<<"$outputs")
-luajit="$(sed -n 4p <<<"$outputs")/bin/luajit"
-
-run_suite() {
-    local label=$1
-    shift
-    echo "== $label"
-    # The timeout is only a hang backstop; nothing here is judged on time.
-    time timeout 600 "$@" || fail "$label"
-}
-
-ran=0
-for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstralloc/* "$abi_out"/libexec/thunderstralloc/*; do
-    [ -x "$exe" ] || { fail "missing test executable $exe"; continue; }
-    run_suite "$(basename "$exe")" "$exe"
-    ran=$((ran + 1))
-done
-# Zig library, runner, recorder, adapter and program replay; Rust library,
-# runner, benchmark, lifetime, global, adapter and adapter-global tests; the
-# C ABI consumer; on Linux, the malloc interposer.
-expected=13
-[ "$(uname -s)" = Linux ] && expected=14
-[ "$ran" -ge "$expected" ] || fail "expected at least $expected test executables, ran $ran"
-
-run_suite "advisor" "$luajit" advisor/test.lua
-run_suite "application measurement checks" bash apps/ground-truth-rustfmt --self-test
-
-# Shared contract: every scenario through each language's public API.
-# The timeout is only a hang backstop; nothing here is judged on time.
-scenarios=(contract/scenarios/*.scn contract/*.vectors)
-[ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
-scratch=$(mktemp -d) || exit 1
-trap 'rm -rf -- "${scratch:?}"' EXIT
-contract() {
-    local label=$1 exe=$2 log status passed
-    echo "== $label"
-    # Append to a file that already has content, as measurement scripts do:
-    # a writer that writes by position would overwrite the first line.
-    log="$scratch/${label// /-}.log"
-    echo "sentinel" >"$log"
-    time timeout 600 "$exe" "${scenarios[@]}" >>"$log" 2>/dev/null
-    status=$?
-    [ "$(head -1 "$log")" = sentinel ] || fail "$label overwrote output it was appending to"
-    grep -v '^ok \|^sentinel$' "$log"
-    passed=$(grep -c '^ok ' "$log")
-    [ "$status" -eq 0 ] || fail "$label exited with status $status"
-    [ "$passed" -eq "${#scenarios[@]}" ] || fail "$label passed $passed of ${#scenarios[@]} scenarios"
-}
-contract "zig contract" "$zig_out/bin/thunderstralloc-contract-zig"
-contract "rust contract" "$rust_out/bin/thunderstralloc-contract"
-
-# Recording adapters: each replays the same traces through its adapter and
-# checks its counters against the trace itself; the two exports must then
-# be identical, byte for byte (each line carries a hash of one export).
-record_traces=(fixtures/traces/phase-211.bin fixtures/traces/log2048-211.bin fixtures/traces/uniform-211.bin)
-echo "== recording adapters"
-time {
-    zig_rec=$(timeout 600 "$zig_out/bin/thunderstralloc-bench-zig" record "${record_traces[@]}") || fail "zig record mode"
-    rust_rec=$(timeout 600 "$rust_out/bin/thunderstralloc-bench" record "${record_traces[@]}") || fail "rust record mode"
-}
-echo "$zig_rec"
-[ "$(grep -c . <<<"$zig_rec")" -eq "${#record_traces[@]}" ] || fail "zig record mode printed no line for some trace"
-[ "$zig_rec" = "$rust_rec" ] || { fail "zig and rust recordings differ"; diff <(echo "$zig_rec") <(echo "$rust_rec") >&2; }
-
-# The advisor end to end: export a recording, then advise on it with each
-# language's replay. Outcomes depend on the host, so only a decision is
-# required, never a particular one.
-echo "== advisor end to end"
-"$zig_out/bin/thunderstralloc-bench-zig" record --export "$scratch" fixtures/traces/uniform-211.bin >/dev/null || fail "export a recording"
-run_suite "Rust allocation paths" bash bench/rustfmt-paths --self-test "$luajit" "$rust_out/bin/thunderstralloc-bench" "$scratch/uniform-211.tsa"
-run_suite "ThreadCached advisor" bash advisor/test-threadcached "$luajit" "$rust_out/bin/thunderstralloc-bench" "$scratch/uniform-211.tsa"
-for lang in zig rust; do
-    if [ "$lang" = zig ]; then bench="$zig_out/bin/thunderstralloc-bench-zig"; else bench="$rust_out/bin/thunderstralloc-bench"; fi
-    report=$(timeout 600 "$luajit" advisor/advise --lang "$lang" --bench "$bench" --rounds 3 --passes 1 "$scratch/uniform-211.tsa") || fail "advise with $lang replay"
-    grep -E '^Outcome: (recommend|stay-native|abstain)' <<<"$report" || fail "advise with $lang replay printed no decision"
-    grep -q '^Recording cost on this host' <<<"$report" || fail "advise with $lang replay printed no recording cost"
-    if [ "$lang" = rust ]; then
-        grep -q 'direct Cache.*ThreadCached' <<<"$report" || fail "Rust report omitted the allocator path"
-    elif grep -q 'ThreadCached' <<<"$report"; then
-        fail "Zig report included the Rust allocator path"
-    fi
-done
-
-if [ "$failures" -ne 0 ]; then
-    echo "$failures failure(s)" >&2
-    exit 1
-fi
-echo "all suites passed"
+exec bash nix/run-suites.bash "$(sed -n 1p <<<"$outputs")" "$(sed -n 2p <<<"$outputs")" \
+    "$(sed -n 3p <<<"$outputs")" "$(sed -n 4p <<<"$outputs")/bin/luajit"

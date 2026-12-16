@@ -1,0 +1,14 @@
+packages.x86_64-linux.default
+checks.x86_64-linux.c-abi
+checks.x86_64-linux.zig-unit
+checks.x86_64-linux.rust-unit
+checks.x86_64-linux.zig-contract
+checks.x86_64-linux.rust-contract
+checks.x86_64-linux.integration
+packages.aarch64-darwin.default
+checks.aarch64-darwin.c-abi
+checks.aarch64-darwin.zig-unit
+checks.aarch64-darwin.rust-unit
+checks.aarch64-darwin.zig-contract
+checks.aarch64-darwin.rust-contract
+checks.aarch64-darwin.integration

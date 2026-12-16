@@ -140,6 +140,16 @@ let
   '';
 
   scenarios = source [ ../contract ];
+  suiteSource = source [
+    ../nix/run-suites.bash
+    ../advisor
+    ../contract
+    ../fixtures/traces
+    ../apps/ground-truth-rustfmt
+    ../apps/measurement-checks.bash
+    ../bench/rustfmt-paths
+    ../bench/rustfmt-paths.lua
+  ];
   runContract = name: exe: pkgs.runCommand "thunderstralloc-check-${name}" { } ''
     cd ${scenarios}
     ${exe} contract/scenarios/*.scn contract/*.vectors
@@ -148,6 +158,12 @@ let
 in {
   inherit analysis zig rust abi all;
   checks = {
+    # Exercise the same cross-language checks and advisor CLI as ./test.
+    integration = pkgs.runCommand "thunderstralloc-check-integration" { } ''
+      cd ${suiteSource}
+      bash nix/run-suites.bash ${zig} ${rust} ${abi} ${pkgs.luajit}/bin/luajit
+      touch "$out"
+    '';
     c-abi = runTests "c-abi" abi;
     zig-unit = runTests "zig-unit" zig;
     rust-unit = runTests "rust-unit" rust;
