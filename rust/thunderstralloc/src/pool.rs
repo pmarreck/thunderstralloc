@@ -102,7 +102,15 @@ pub struct Pool<B: GlobalAlloc = System> {
     policy: Policy,
     max_units: u32,
     limits: [u16; MAX_CLASSES],
+    /// Backing layout of each class.
+    layouts: [Layout; MAX_CLASSES],
+    /// Class for each request of up to 1,024 units, or `PASSTHROUGH`.
+    /// Index 0 (an empty request) always passes through.
+    small: [u8; SMALL_UNITS + 1],
 }
+
+const SMALL_UNITS: usize = 1024;
+const PASSTHROUGH: u8 = 0xFF;
 
 impl<B: GlobalAlloc> Pool<B> {
     /// Usable in constants and statics.
@@ -118,6 +126,8 @@ impl<B: GlobalAlloc> Pool<B> {
             policy,
             max_units: 0,
             limits: [0; MAX_CLASSES],
+            layouts: [Layout::new::<u8>(); MAX_CLASSES],
+            small: [PASSTHROUGH; SMALL_UNITS + 1],
         };
         if !policy.caches() || policy.max_size == 0 {
             return Ok(pool);
@@ -132,7 +142,19 @@ impl<B: GlobalAlloc> Pool<B> {
                 limit = policy.bytes_per_class / bytes;
             }
             pool.limits[i] = limit as u16;
+            pool.layouts[i] = match Layout::from_size_align(bytes, UNIT) {
+                Ok(l) => l,
+                Err(_) => panic!("class layout"),
+            };
             i += 1;
+        }
+        let mut u = 1;
+        while u <= SMALL_UNITS && u <= pool.max_units as usize {
+            pool.small[u] = match pool.slow_class(u as u32) {
+                Some(c) => c,
+                None => PASSTHROUGH,
+            };
+            u += 1;
         }
         Ok(pool)
     }
@@ -146,12 +168,24 @@ impl<B: GlobalAlloc> Pool<B> {
     }
 
     /// The class for a request, or `None` when the request passes through.
+    #[inline]
     pub fn class_of(&self, layout: Layout) -> Option<u8> {
-        let len = layout.size();
-        if layout.align() > UNIT || len == 0 || len > self.max_units as usize * UNIT {
+        if layout.align() > UNIT {
             return None;
         }
-        let i = classes::index(self.policy.spacing, classes::units_for(len));
+        let units = layout.size().div_ceil(UNIT);
+        if units <= SMALL_UNITS {
+            let i = self.small[units];
+            return if i == PASSTHROUGH { None } else { Some(i) };
+        }
+        if units > self.max_units as usize {
+            return None;
+        }
+        self.slow_class(units as u32)
+    }
+
+    const fn slow_class(&self, units: u32) -> Option<u8> {
+        let i = classes::index(self.policy.spacing, units);
         if !self.policy.last && self.limits[i as usize] == 0 {
             return None;
         }
@@ -159,17 +193,19 @@ impl<B: GlobalAlloc> Pool<B> {
     }
 
     /// Capacity in bytes of class `i`.
+    #[inline]
     pub fn class_bytes(&self, i: u8) -> usize {
-        classes::capacity(self.policy.spacing, i) as usize * UNIT
+        self.layouts[i as usize].size()
     }
 
+    #[inline]
     pub(crate) fn limit(&self, i: u8) -> u16 {
         self.limits[i as usize]
     }
 
+    #[inline]
     pub(crate) fn class_layout(&self, i: u8) -> Layout {
-        // Class capacities are nonzero multiples of the unit, far below isize::MAX.
-        Layout::from_size_align(self.class_bytes(i), UNIT).expect("class layout")
+        self.layouts[i as usize]
     }
 
     /// Allocate from the backing allocator with the capacity a cache would use.
@@ -301,6 +337,39 @@ mod tests {
         assert_eq!(pool.class_of(layout(64, 64)), None);
         assert_eq!(pool.class_of(layout(16 * 1024 + 1, 16)), None);
         assert!(pool.class_of(layout(16 * 1024, 8)).is_some());
+    }
+
+    #[test]
+    fn the_class_table_agrees_with_direct_computation_for_every_cached_length() {
+        let presets = [
+            Policy::NATIVE,
+            Policy::LAST_BLOCK,
+            Policy::POW1,
+            Policy::POW64,
+            Policy::POWCAP,
+            Policy::QUARTER64,
+            Policy::QUARTERCAP,
+            Policy::FIB64,
+            Policy::HYBRID,
+        ];
+        for policy in presets {
+            let pool = Pool::new(System, policy).unwrap();
+            for len in 1..=16 * 1024 + 1 {
+                let expect = if len > pool.max_units as usize * 16 {
+                    None
+                } else {
+                    let i = classes::index(policy.spacing, classes::units_for(len));
+                    (policy.last || pool.limit(i) > 0).then_some(i)
+                };
+                assert_eq!(pool.class_of(layout(len, 16)), expect, "{policy:?} {len}");
+                if let Some(i) = expect {
+                    assert_eq!(
+                        pool.class_bytes(i),
+                        classes::capacity(policy.spacing, i) as usize * 16
+                    );
+                }
+            }
+        }
     }
 
     #[test]

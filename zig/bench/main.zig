@@ -199,12 +199,15 @@ pub fn main(init: std.process.Init) !void {
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buf);
     const out = &stdout.interface;
 
+    // BENCH_ONLY=NAME restricts the run to one subject, for profiling.
+    const only = init.environ_map.get("BENCH_ONLY");
     for (args[5..], 0..) |path, t| {
         const events = try loadTrace(init.io, gpa, path);
         defer gpa.free(events);
         // Rotate subject order across traces and rounds.
         for (0..subjects.len) |j| {
             const subject = subjects[(j * 5 + (round * 7 + t)) % subjects.len];
+            if (only) |name| if (!std.mem.eql(u8, name, subject.name)) continue;
             var held: Held = .{ .inner = std.heap.smp_allocator };
             const backing = if (memory) held.allocator() else std.heap.smp_allocator;
             var pool_storage: tsa.Pool = undefined;

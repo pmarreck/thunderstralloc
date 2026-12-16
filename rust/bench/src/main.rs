@@ -273,12 +273,17 @@ fn main() {
     let passes: usize = a[3].parse().expect("PASSES");
     let round: usize = a[4].parse().expect("ROUND");
     assert!((1..=64).contains(&workers) && passes >= 1);
+    // BENCH_ONLY=NAME restricts the run to one subject, for profiling.
+    let only = std::env::var("BENCH_ONLY").ok();
     for (t, path) in a[5..].iter().enumerate() {
         let events = load(path);
         let name = path.rsplit('/').next().unwrap().trim_end_matches(".bin");
         for j in 0..SUBJECTS.len() {
             // Rotate subject order across traces and rounds.
             let (subject, kind) = SUBJECTS[(j * 5 + round * 7 + t) % SUBJECTS.len()];
+            if only.as_deref().is_some_and(|name| name != subject) {
+                continue;
+            }
             let policy = match kind {
                 Kind::Policy(p) => p,
                 _ if memory => continue, // direct controls hold nothing idle

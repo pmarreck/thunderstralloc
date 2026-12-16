@@ -53,6 +53,14 @@ pub const Pool = struct {
     max_units: u32,
     /// Idle block limit per class after the byte caps.
     limits: [classes.max_classes]u16,
+    /// Capacity in bytes of each class.
+    bytes: [classes.max_classes]u32,
+    /// Class for each request of up to 1,024 units, or `passthrough`.
+    /// Index 0 (an empty request) always passes through.
+    small: [small_units + 1]u8,
+
+    const small_units = 1024;
+    const passthrough: u8 = 0xFF;
 
     pub fn init(backing: Allocator, policy: Policy) PolicyError!Pool {
         if (policy.max_size > @as(usize, classes.max_units) * classes.unit) return error.InvalidPolicy;
@@ -61,6 +69,8 @@ pub const Pool = struct {
             .policy = policy,
             .max_units = 0,
             .limits = @splat(0),
+            .bytes = @splat(0),
+            .small = @splat(passthrough),
         };
         if (!policy.caches() or policy.max_size == 0) return pool;
         pool.max_units = classes.unitsFor(policy.max_size);
@@ -69,22 +79,35 @@ pub const Pool = struct {
             var limit: usize = policy.blocks_per_class;
             if (policy.bytes_per_class != 0) limit = @min(limit, policy.bytes_per_class / bytes);
             pool.limits[i] = @intCast(limit);
+            pool.bytes[i] = @intCast(bytes);
+        }
+        for (1..@min(small_units, pool.max_units) + 1) |u| {
+            pool.small[u] = pool.slowClass(@intCast(u)) orelse passthrough;
         }
         return pool;
     }
 
-    /// The class for a request, or null when the request passes through.
-    pub fn classOf(self: *const Pool, len: usize, alignment: Alignment) ?u8 {
-        if (alignment.compare(.gt, classes.unit_alignment)) return null;
-        if (len == 0 or len > @as(usize, self.max_units) * classes.unit) return null;
-        const i = classes.index(self.policy.spacing, classes.unitsFor(len));
+    fn slowClass(self: *const Pool, units: u32) ?u8 {
+        const i = classes.index(self.policy.spacing, units);
         if (!self.policy.last and self.limits[i] == 0) return null;
         return i;
     }
 
+    /// The class for a request, or null when the request passes through.
+    pub inline fn classOf(self: *const Pool, len: usize, alignment: Alignment) ?u8 {
+        if (alignment.compare(.gt, classes.unit_alignment)) return null;
+        const units = (len + classes.unit - 1) / classes.unit;
+        if (units <= small_units) {
+            const i = self.small[units];
+            return if (i == passthrough) null else i;
+        }
+        if (units > self.max_units) return null;
+        return self.slowClass(@intCast(units));
+    }
+
     /// Capacity in bytes of class `i`.
-    pub fn classBytes(self: *const Pool, i: u8) usize {
-        return @as(usize, classes.capacity(self.policy.spacing, i)) * classes.unit;
+    pub inline fn classBytes(self: *const Pool, i: u8) usize {
+        return self.bytes[i];
     }
 
     /// A thread-safe allocator that never holds idle blocks. It applies the
@@ -176,6 +199,23 @@ test "over-aligned and oversized requests pass through" {
     try std.testing.expectEqual(@as(?u8, null), pool.classOf(64, .@"64"));
     try std.testing.expectEqual(@as(?u8, null), pool.classOf(16 * 1024 + 1, .@"16"));
     try std.testing.expect(pool.classOf(16 * 1024, .@"8") != null);
+}
+
+test "the class table agrees with direct computation for every cached length" {
+    inline for (.{ "native", "last_block", "pow1", "pow64", "powcap", "quarter64", "quartercap", "fib64", "hybrid" }) |name| {
+        const policy = @field(Policy, name);
+        const pool = try Pool.init(std.testing.allocator, policy);
+        for (0..16 * 1024 + 2) |len| {
+            const expect: ?u8 = blk: {
+                if (len == 0 or len > @as(usize, pool.max_units) * classes.unit) break :blk null;
+                const i = classes.index(policy.spacing, classes.unitsFor(len));
+                if (!policy.last and pool.limits[i] == 0) break :blk null;
+                break :blk i;
+            };
+            try std.testing.expectEqual(expect, pool.classOf(len, .@"16"));
+            if (expect) |i| try std.testing.expectEqual(@as(usize, classes.capacity(policy.spacing, i)) * 16, pool.classBytes(i));
+        }
+    }
 }
 
 test "a policy larger than the class range is rejected" {
