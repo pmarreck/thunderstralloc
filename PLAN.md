@@ -22,7 +22,7 @@ Completed items retire to docs/PLAN_LOG.md. Kickoff acceptance criteria: docs/pl
 	- [x] Build the advisor: replay exported traces through every policy and the native control on the host, choose on one part and validate on held-out work, and report recommend, stay-native or abstain with CPU ranges and memory cost (impact: 10, exposure: 5, upfront: 6, carrying: 4, id: 01a27d9897ee703390581ba76694f0d5, done: 2026-12-16T03:07:18.638760895-05:00, commit: 4852878, context: advisor/README.md)
 	- [ ] Record representative applications built through Nix at pinned versions (a multi-threaded Rust program, a single-threaded allocation-heavy program, and a Zig program) on real inputs with held-out inputs (impact: 10, exposure: 5, upfront: 7, carrying: 4, id: 01a27d9897ef70debe46f7a3f281fa06)
 	- [ ] Report advisor results and native baselines for those applications on x86-64 Linux and ARM64 macOS (impact: 10, exposure: 5, upfront: 4, carrying: 2, id: 01a27d9897f0736990c67c4eae73aa99)
-		- [ ] Re-measure Zig program replay against fixture replay on a quiet host: quarter64 on uniform gave 0.97 against 1.15 under a load average near 20 (impact: 5, exposure: 5, upfront: 2, carrying: 1, context: docs/plan_context/analyzer.md, id: 01a27de439917377aa4e8a91754c174b)
+		- [ ] Find why program replay and fixture replay disagree on Zig caches against SmpAllocator (same instruction difference, different cycles; it persists on a quiet host) before reporting Zig outcomes near a ratio of 1 (impact: 5, exposure: 5, upfront: 2, carrying: 1, context: docs/plan_context/analyzer.md, id: 01a27de439917377aa4e8a91754c174b)
 
 ## Ideas
 

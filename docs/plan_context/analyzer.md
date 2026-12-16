@@ -249,3 +249,14 @@ repeated identical runs varied 10 to 25% while the host carried a load
 average near 20 (another process on 27 cores, including the pinned CPU's
 SMT sibling). Re-measure on a quiet host before drawing conclusions from
 Zig ratios near 1.
+
+Follow-up on the Zig discrepancy: it is a harness effect, not host noise.
+On the quiet M4 Max the fixture benchmark gives Zig quarter64 0.78 of
+SmpAllocator's speed and program replay 0.65; on Linux 1.15 and 0.97.
+Measured on Linux with user cycles (no kernel time or page faults in
+either): quarter64 executes 12.7 more instructions per operation than
+SmpAllocator in both harnesses, yet costs 5.7 fewer cycles in the fixture
+benchmark and 1.1 more in program replay. Hit rates match, and neither
+touching both ends of each block nor hoisting the allocator out of the
+replay loop changed it. Near-1 Zig ratios therefore depend on what the
+replay does around each call; the large Rust gains hold in both.

@@ -57,7 +57,9 @@ size_t tsa_recorder_align(void);
 int tsa_recorder_init(const tsa_config *config, void *memory, size_t memory_len, tsa_recorder **out);
 
 /* `thread` is any token the caller uses to tell threads apart. Sizes are in
- * bytes and alignments are powers of two.
+ * bytes and alignments are powers of two. A release or reallocation of a
+ * recorded block uses the size recorded for it, so callers that do not
+ * know the size (an interposed free(), say) may pass 0.
  *
  * Ordering: record an allocation after the allocator returns the block,
  * and a release before handing the block back, so a live address is never

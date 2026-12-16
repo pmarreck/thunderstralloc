@@ -317,3 +317,24 @@ test "threads beyond max_threads share the last lane without losing counts" {
     try testing.expect(s.flags & rec.threads_full != 0);
     try testing.expectEqual(@as(u64, 32000), s.events + s.dropped_events);
 }
+
+test "releases and reallocations use the size recorded at allocation" {
+    // An interposed free() knows no size: it passes 0.
+    const f = try Fixture.init(4, 64, 64);
+    defer f.deinit();
+    tsa_record_alloc(f.r, 1, addr(1), 1000, 16);
+    tsa_record_alloc(f.r, 1, addr(2), 3000, 16);
+    tsa_record_realloc(f.r, 1, addr(2), 0, addr(3), 5000, 16);
+    tsa_record_free(f.r, 1, addr(1), 0, 16);
+    var s = try f.summary();
+    try testing.expectEqual([2]u64{ 1, 5000 }, [2]u64{ s.live_blocks, s.live_bytes });
+    try testing.expectEqual(@as(u64, 6000), s.peak_live_bytes);
+    tsa_record_free(f.r, 1, addr(3), 0, 16);
+    s = try f.summary();
+    try testing.expectEqual([2]u64{ 0, 0 }, [2]u64{ s.live_blocks, s.live_bytes });
+    // The logged release carries the recorded size.
+    var buf: [rec.Recorder.header_bytes + 5 * 12]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(@as(c_int, 0), tsa_recorder_export(f.r, &buf, buf.len, &written));
+    try testing.expectEqual(@as(u32, 1000), std.mem.readInt(u32, buf[rec.Recorder.header_bytes + 3 * 12 + 8 ..][0..4], .little));
+}

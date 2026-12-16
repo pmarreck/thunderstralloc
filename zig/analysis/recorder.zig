@@ -215,8 +215,12 @@ pub const Recorder = struct {
         };
         @memset(r.tokens, .{});
         @memset(r.lanes, .{});
+        // An entry is empty when its key is 0. Write only keys that are not,
+        // so fresh zeroed memory (an mmap, say) is read but never faulted in.
         const entries = slice(table.Entry, memory, p.entries, p.table.slots);
-        @memset(entries, table.empty);
+        for (entries) |*e| if (e.key != 0) {
+            e.key = 0;
+        };
         const per = p.table.slots / p.table.shards;
         for (r.shards, 0..) |*s, i| s.* = .{ .limit = p.table.limit, .entries = entries[i * per ..][0..per] };
         return r;
@@ -308,7 +312,7 @@ pub const Recorder = struct {
             const shard = &self.shards[table.shardOf(ptr, self.shards.len)];
             shard.acquire();
             defer shard.release();
-            break :blk shard.insert(.{ .key = ptr, .object = object, .lane = li, .birth = birth });
+            break :blk shard.insert(.{ .key = ptr, .object = object, .lane = li, .birth = birth, .size = size });
         };
         if (tracked) {
             self.grow(lane, 1, @intCast(size));
@@ -348,15 +352,16 @@ pub const Recorder = struct {
         lane.acquire();
         defer lane.lock.unlock();
         lane.counts.frees += 1;
+        _ = size; // the size recorded at allocation is used; free() knows none
         const e = self.take(ptr) orelse {
             lane.counts.unknown_frees += 1;
             return;
         };
-        self.grow(lane, -1, -@as(i64, @intCast(size)));
+        self.grow(lane, -1, -@as(i64, @intCast(e.size)));
         const owner_seq = self.lanes[e.lane].seq.load(.monotonic);
         lane.counts.lifetimes[bucket(owner_seq -| e.birth, lifetime_buckets)] += 1;
         if (e.lane != li) lane.counts.transfers += 1;
-        self.log(lane, .{ .op = @intFromEnum(Op.free), .thread = li, .align_log2 = alignLog2(alignment), .owner = e.lane, .object = e.object, .size = sizeField(size) });
+        self.log(lane, .{ .op = @intFromEnum(Op.free), .thread = li, .align_log2 = alignLog2(alignment), .owner = e.lane, .object = e.object, .size = sizeField(e.size) });
     }
 
     pub fn realloc(self: *Recorder, thread: u64, old: usize, old_size: usize, new: usize, new_size: usize, alignment: usize) void {
@@ -370,7 +375,10 @@ pub const Recorder = struct {
             lane.counts.unknown_frees += 1;
             return self.newObject(li, lane, new, new_size, alignment);
         };
+        _ = old_size; // the size recorded for the block is used
+        const recorded_size = e.size;
         e.key = new;
+        e.size = new_size;
         const kept = new != 0 and blk: {
             const shard = &self.shards[table.shardOf(new, self.shards.len)];
             shard.acquire();
@@ -378,10 +386,10 @@ pub const Recorder = struct {
             break :blk shard.insert(e);
         };
         if (kept) {
-            self.grow(lane, 0, @as(i64, @intCast(new_size)) - @as(i64, @intCast(old_size)));
+            self.grow(lane, 0, @as(i64, @intCast(new_size)) - @as(i64, @intCast(recorded_size)));
         } else {
             // The new address found no room: the object is no longer tracked.
-            self.grow(lane, -1, -@as(i64, @intCast(old_size)));
+            self.grow(lane, -1, -@as(i64, @intCast(recorded_size)));
             lane.counts.untracked_allocs += 1;
             _ = self.flags.fetchOr(live_full, .monotonic);
         }

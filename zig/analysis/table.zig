@@ -16,9 +16,10 @@ pub const Entry = extern struct {
     lane: u8,
     _pad: [3]u8 = @splat(0),
     birth: u64, // the owning lane's allocation count at allocation
+    size: u64, // bytes requested, as recorded at allocation or reallocation
 };
 
-pub const empty: Entry = .{ .key = 0, .object = 0, .lane = 0, .birth = 0 };
+pub const empty: Entry = .{ .key = 0, .object = 0, .lane = 0, .birth = 0, .size = 0 };
 
 pub const Shard = struct {
     // One shard per cache line, so threads locking different shards never
