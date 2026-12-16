@@ -1,0 +1,11 @@
+revision: r53-6fbfae
+commit: 6fbfaefeeaf4207343dc3399551cbaaf80588644
+base: 6fbfaefeeaf4207343dc3399551cbaaf80588644
+tracked files: clean
+system: Darwin 27.2.0 arm64, Apple M4 Max
+affinity: unenforced
+nixpkgs: 78cc855faf4382e44b781c23bf9f456b924ef0e2
+program CPU for projections: 1210 ms on core, uninstrumented
+replay: choose on core, validate on alloc, 5 rounds of 2 timed passes
+7c10c39a5d57382408687b6b60e5167078ef6f8a63ef61022c22d8eedd508298  rustfmt-core.tsa
+0e9362ffb14843a6be90b78319aea3ea297c4c65efaab1d741a30e59d9be4de1  rustfmt-alloc.tsa

@@ -457,3 +457,117 @@ cache limits and peak idle bytes across all rounds. The
 [Linux samples](../../bench/results/rustfmt-paths/linux-amd64-1137bd/samples.csv)
 and [macOS samples](../../bench/results/rustfmt-paths/macos-arm64-1137bd/samples.csv)
 also include the other host's policy as a control.
+
+## Rust advisor results by interface
+
+At `r53-6fbfae`, the advisor measured all nine policies both through a
+direct cache and through the global allocator interface. Global replay
+runs each policy, System and the recording control in separate processes
+and rotates the order each round. All replays have the same 28,551,969
+operations on core and 4,050,473 on alloc. The advisor chooses on core,
+then checks a qualifying candidate on alloc. Each round has one warm-up
+and two timed passes.
+
+The table reports the top eligible policy's median ratio of System CPU
+per operation to policy CPU per operation on core. Above 1 favors the
+policy. Each cell links to the full report, including the range across
+five rounds and each policy's peak idle bytes. A large median alone
+cannot justify a recommendation. The advisor requires a median above
+1.05, consistent wins and held-out confirmation.
+
+| Host | Direct cache | ThreadCached |
+|---|---|---|
+| Linux, CPU 32 | [quartercap 1.23, recommend](../../apps/results/rust-advisor-linux-amd64-6fbfae/direct-32.txt) | [quarter64 0.95, stay native](../../apps/results/rust-advisor-linux-amd64-6fbfae/threadcached-32.txt) |
+| Linux, CPUs 44 through 55 | [quartercap 1.17, recommend](../../apps/results/rust-advisor-linux-amd64-6fbfae/direct-44-55.txt) | [quarter64 0.99, stay native](../../apps/results/rust-advisor-linux-amd64-6fbfae/threadcached-44-55.txt) |
+| macOS | [quarter64 1.39, recommend](../../apps/results/rust-advisor-macos-arm64-6fbfae/direct-unenforced.txt) | [powcap 1.02, stay native](../../apps/results/rust-advisor-macos-arm64-6fbfae/threadcached-unenforced.txt) |
+
+The Linux runs used the same Threadripper 3990X as the earlier
+experiments. The two affinity settings at `6fbfaef` ran concurrently
+on disjoint CPU sets. Other work was active on the host. Allowing
+12 CPUs still runs just one replay thread. macOS used an M4 Max with
+affinity unenforced. On the Mac, direct `quarter64` scored 1.39 on
+core, 1.46 on alloc, and projected 84 ms of CPU saved on core. The
+same policy through `ThreadCached` scored 1.00 on core. The global
+advisor kept System even after considering the other eight policies.
+
+The [Linux results](../../apps/results/rust-advisor-linux-amd64-939a31/)
+and [Mac results](../../apps/results/rust-advisor-macos-arm64-939a31/)
+at `r51-939a31` used the older thread binding. On Linux CPU 16,
+direct `quarter64` scored 1.22 by median but ranged from 0.70 to 1.53.
+The advisor abstained. The runs on different CPU sets are separate
+checks of the recommendation. We used the paired comparison below to
+measure the effect of changing the binding.
+
+### Checking the thread cache lifetime
+
+The original implementation extended a borrow of the pool to the
+thread's lifetime and aborted if the allocator was dropped after use.
+A destructor cannot prevent a move. Now only `&'static ThreadCached`
+implements `GlobalAlloc`. The thread cache borrows the pool directly.
+Compile-fail tests reject a local binding and passing the allocator by
+value. A separate test verifies that a second pool leaves the first
+pool's cache untouched.
+
+Eight pairs alternated the order of `939a31f` and `6fbfaef`. Each
+process replayed the same program through `ThreadCached` with one
+warm-up and two timed passes. Hits, misses, pass-throughs, releases
+and peak idle bytes matched exactly across both builds for each policy.
+The changes below are **new minus old thread CPU ns per operation**,
+computed within each pair. Negative values favor the static borrow.
+
+| Host and policy | Input | Median change | Range | Pairs using less CPU |
+|---|---|---:|---:|---:|
+| [Linux CPU 4](../../bench/results/rust-thread-binding/linux-amd64-6fbfae/samples.csv), quarter64 | core | +0.45 | −8.96 to +9.23 | 3/8 |
+| Linux CPU 4, quarter64 | alloc | −0.53 | −5.12 to +4.69 | 4/8 |
+| [macOS](../../bench/results/rust-thread-binding/macos-arm64-6fbfae/samples.csv), quartercap | core | −0.60 | −0.77 to −0.41 | 8/8 |
+| macOS, quartercap | alloc | −0.70 | −0.98 to −0.38 | 8/8 |
+
+The new binding reduced replay CPU consistently on macOS. Linux
+measurements varied too widely to determine the direction. These
+measurements cover the allocator calls. The whole-program formatter
+comparison above used the earlier implementation.
+
+### Reproducing the advisor and binding comparisons
+
+Use `apps/record apps/recordings/linux-amd64` on Linux and copy the
+two rustfmt recordings to any other replay host. The
+[Linux](../../apps/results/rust-advisor-linux-amd64-6fbfae/host.txt) and
+[macOS](../../apps/results/rust-advisor-macos-arm64-6fbfae/host.txt)
+records include the input hashes. The CPU values below are from the
+earlier uninstrumented core runs on each host. Measure your own program
+with recording off for a new projection.
+
+```sh
+rec=apps/recordings/linux-amd64
+lua="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit"
+bench="$(nix build --no-link --print-out-paths .#rust)/bin/thunderstralloc-bench"
+cpu=3180  # Linux, or 1210 for the measured Mac
+for path in threadcached direct; do
+    "$lua" advisor/advise --bench "$bench" --lang rust --native system \
+        --rust-path "$path" --rounds 5 --passes 2 --program-cpu-ms "$cpu" \
+        --validate "$rec/rustfmt-alloc.tsa" "$rec/rustfmt-core.tsa"
+done
+```
+
+On Linux prefix the advisor command with `taskset -c 32` or
+`taskset -c 44-55` for the two measured CPU sets. To repeat the
+binding comparison from a full clone, use the same `rec` and `lua`.
+The Linux run used `taskset -c 4` on the benchmark command. For the
+Mac use `policy=quartercap` without a CPU restriction.
+
+```sh
+work=$(mktemp -d "$rec/binding.XXXXXXXX")
+"$lua" bench/rustfmt-paths.lua prepare "$rec/rustfmt-core.tsa" \
+    "$rec/rustfmt-alloc.tsa" "$work/rustfmt.tsr"
+policy=quarter64
+for pair in 1 2 3 4 5 6 7 8; do
+    order="939a31f 6fbfaef"
+    if [ $((pair % 2)) = 0 ]; then order="6fbfaef 939a31f"; fi
+    for rev in $order; do
+        out=$(nix build --no-link --print-out-paths "git+file://$PWD?rev=$(git rev-parse "$rev")#rust")
+        row=$("$out/bin/thunderstralloc-bench" program-path threadcached \
+            "$policy" 2 "$work/rustfmt.tsr") || exit 1
+        printf '%s,%s,%s\n' "$pair" "$rev" "$row"
+    done
+done
+```

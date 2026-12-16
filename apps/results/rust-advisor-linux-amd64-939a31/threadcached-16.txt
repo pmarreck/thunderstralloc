@@ -1,0 +1,15 @@
+Trace: apps/recordings/linux-amd64/rustfmt-core.tsa (13412033 allocations, 1 threads, live peak 267996 KiB)
+Replay: rust ThreadCached (--rust-path threadcached), 5 rounds of 2 passes, 32602442 operations, held-out run apps/recordings/linux-amd64/rustfmt-alloc.tsa
+Outcome: stay-native
+  the best policy, quarter64, is not clearly cheaper (median ratio 0.97, noise band 0.05)
+Candidates (native system; ratio above 1 is cheaper; idle budget 66999 KiB):
+  quarter64   median 0.97 (rounds 0.85 to 0.99), peak idle 5928 KiB
+  powcap      median 0.93 (rounds 0.88 to 0.97), peak idle 223 KiB
+  hybrid      median 0.90 (rounds 0.80 to 0.96), peak idle 1676 KiB
+  fib64       median 0.89 (rounds 0.82 to 0.96), peak idle 4179 KiB
+  quartercap  median 0.88 (rounds 0.83 to 0.94), peak idle 445 KiB
+  pow1        median 0.87 (rounds 0.77 to 0.94), peak idle 32 KiB
+  pow64       median 0.85 (rounds 0.77 to 0.93), peak idle 2047 KiB
+  last_block  median 0.80 (rounds 0.66 to 0.86), peak idle 16 KiB
+  native      median 0.75 (rounds 0.72 to 0.85), peak idle 0 KiB
+Recording cost on this host: 80.1 ns per operation over native (4.55 times), median of 5 rounds
