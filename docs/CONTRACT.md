@@ -97,6 +97,29 @@ above four units) and Fibonacci numbers of units. Capacities range up to
   allocator interface never passes zero-size requests to an implementation.
 - A policy whose `max_size` exceeds 16 MiB is rejected.
 
+## Fibonacci buddy backing
+
+`FibBuddy` is an alternative backing allocator over one region of a
+Fibonacci number of 16-byte units, taken from the caller's allocator. A
+free block of index k (k >= 2) splits into a left child of index k - 1 and
+a right child of index k - 2; freed buddies merge back into their parent.
+Following Cranston and Thomas (1975), each block keeps a left-buddy bit and
+an inheritance bit, so merging needs no tree. Four bits per unit live
+outside the region (block start, free, and the two buddy bits); a free
+block keeps its list links and size index in its first 16 bytes.
+
+- A request maps to the smallest Fibonacci size that holds it. Splitting
+  keeps the smallest child that can still produce that size. A 2-unit block
+  cannot split, so it never serves a 1-unit request.
+- Requests larger than the region, over-aligned requests and requests that
+  find the region full go to the backing allocator, and their releases are
+  routed there by address.
+- A spin lock serializes region operations, so a pool may share one region
+  between threads.
+- With a cache in front, keeping the cache policy fixed isolates the
+  buddy's contribution. Fibonacci class spacing matches the buddy's sizes;
+  other spacings round twice.
+
 ## Not yet covered
 
 Over-aligned requests always pass through; there are no alignment-specific

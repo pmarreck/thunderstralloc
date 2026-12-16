@@ -8,6 +8,7 @@
 
 mod cache;
 pub mod classes;
+mod fib_buddy;
 mod global;
 mod pool;
 
@@ -16,5 +17,6 @@ mod counting;
 
 pub use cache::{AuditError, Cache, Stats};
 pub use classes::Spacing;
+pub use fib_buddy::{BuddyAuditError, BuddyStats, FibBuddy, RegionError, units as buddy_units};
 pub use global::{StaticBacking, ThreadCached};
 pub use pool::{AllocError, Policy, PolicyError, Pool};

@@ -16,7 +16,13 @@ const Atomic = std.atomic.Value;
 
 const Event = struct { slot: u16, units: u16 };
 
-const Kind = union(enum) { direct: Allocator, policy: tsa.Policy };
+/// `buddy` runs each worker over its own Fibonacci buddy region: alone
+/// (null) or under a cache policy, so the policy is held fixed while only
+/// the backing allocator changes.
+const Kind = union(enum) { direct: Allocator, policy: tsa.Policy, buddy: ?tsa.Policy };
+
+/// Region index 27: 514,229 units, about 7.8 MiB per worker.
+const buddy_top = 27;
 
 const Subject = struct { name: []const u8, kind: Kind };
 
@@ -32,6 +38,9 @@ const subjects = [_]Subject{
     .{ .name = "quartercap", .kind = .{ .policy = .quartercap } },
     .{ .name = "fib64", .kind = .{ .policy = .fib64 } },
     .{ .name = "hybrid", .kind = .{ .policy = .hybrid } },
+    .{ .name = "buddy", .kind = .{ .buddy = null } },
+    .{ .name = "buddy_quarter64", .kind = .{ .buddy = .quarter64 } },
+    .{ .name = "buddy_fib64", .kind = .{ .buddy = .fib64 } },
 };
 
 fn threadCpuNs() u64 {
@@ -82,7 +91,7 @@ fn check(l: Live) void {
         std.mem.readInt(u64, b[b.len - 8 ..][0..8], .little) != l.marker) @panic("block contents changed while live");
 }
 
-const Result = struct { cpu_ns: u64 = 0, stats: ?tsa.Stats = null };
+const Result = struct { cpu_ns: u64 = 0, stats: ?tsa.Stats = null, buddy: ?tsa.BuddyStats = null };
 
 /// Replay `passes` timed passes after `warmup` untimed ones. Every live
 /// block carries a marker in its first and last 8 bytes, checked on release.
@@ -143,6 +152,19 @@ const Job = struct {
                 var cache = tsa.Cache.init(job.pool.?);
                 job.result = replay(cache.allocator(), &cache, job.events, job.warmup, job.passes, job.start, job.workers);
                 cache.deinit();
+            },
+            .buddy => |maybe| {
+                var region = tsa.FibBuddy.init(std.heap.smp_allocator, buddy_top) catch @panic("out of memory");
+                defer region.deinit();
+                if (maybe) |p| {
+                    const pool = tsa.Pool.init(region.allocator(), p) catch unreachable;
+                    var cache = tsa.Cache.init(&pool);
+                    job.result = replay(cache.allocator(), &cache, job.events, job.warmup, job.passes, job.start, job.workers);
+                    cache.deinit();
+                } else {
+                    job.result = replay(region.allocator(), null, job.events, job.warmup, job.passes, job.start, job.workers);
+                }
+                job.result.buddy = region.stats;
             },
         }
     }
@@ -212,13 +234,13 @@ pub fn main(init: std.process.Init) !void {
             const backing = if (memory) held.allocator() else std.heap.smp_allocator;
             var pool_storage: tsa.Pool = undefined;
             const pool: ?*const tsa.Pool = switch (subject.kind) {
-                .direct => null,
+                .direct, .buddy => null,
                 .policy => |p| blk: {
                     pool_storage = try tsa.Pool.init(backing, p);
                     break :blk &pool_storage;
                 },
             };
-            if (memory and pool == null) continue; // direct controls hold nothing idle
+            if (memory and subject.kind == .direct) continue; // direct controls hold nothing idle
             var start: Atomic(u32) = .init(0);
             const n = if (memory) 1 else workers;
             const jobs = try gpa.alloc(Job, n);
@@ -232,8 +254,17 @@ pub fn main(init: std.process.Init) !void {
             for (threads) |th| th.join();
             for (jobs, 0..) |job, w| {
                 const s = job.result.stats orelse tsa.Stats{};
+                var peak_held = held.peak.load(.monotonic);
+                var residual = held.live.load(.monotonic);
+                if (job.result.buddy) |b| {
+                    // Held capacity is what the region handed out; the
+                    // region itself is fixed. Nothing may overflow it here.
+                    if (b.overflow != 0) @panic("buddy region overflowed");
+                    peak_held = b.peak_allocated_units * 16;
+                    residual = b.allocated_units * 16;
+                }
                 if (memory) {
-                    try out.print("zig,{s},{s},{d},{d},{d},{d},{d},{d}\n", .{ traceName(path), subject.name, s.misses, s.peak_idle_bytes, s.idle_bytes, held.peak.load(.monotonic), held.live.load(.monotonic), requestedPeak(events) });
+                    try out.print("zig,{s},{s},{d},{d},{d},{d},{d},{d}\n", .{ traceName(path), subject.name, s.misses, s.peak_idle_bytes, s.idle_bytes, peak_held, residual, requestedPeak(events) });
                 } else {
                     try out.print("zig,{s},{s},{d},{d},{d},{d},{d},{d},{d}\n", .{ traceName(path), subject.name, round, workers, w, events.len * passes, job.result.cpu_ns, s.hits, s.misses });
                 }

@@ -68,7 +68,7 @@ let
   scenarios = source [ ../contract ];
   runContract = name: exe: pkgs.runCommand "thunderstralloc-check-${name}" { } ''
     cd ${scenarios}
-    ${exe} contract/scenarios/*.scn
+    ${exe} contract/scenarios/*.scn contract/*.vectors
     touch "$out"
   '';
 in {

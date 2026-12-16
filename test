@@ -45,7 +45,7 @@ done
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.
-scenarios=(contract/scenarios/*.scn)
+scenarios=(contract/scenarios/*.scn contract/*.vectors)
 [ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
 scratch=$(mktemp -d) || exit 1
 trap 'rm -rf -- "${scratch:?}"' EXIT

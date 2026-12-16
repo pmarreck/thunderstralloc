@@ -192,3 +192,51 @@ if proc_ok and #proc > 0 then
     end
   end
 end
+
+-- Fibonacci buddy: the same cache policy over the default backing and over
+-- a buddy region, paired by seed and round; and the buddy alone against the
+-- native control.
+local pairs_ = { { "buddy", nil }, { "buddy_quarter64", "quarter64" }, { "buddy_fib64", "fib64" } }
+local any = false
+for _, k in ipairs(kinds) do
+  if cpu[k.key]["buddy"] then any = true end
+end
+if any then
+  print("\n## Fibonacci buddy backing\n")
+  print("Each cell is the median ratio of the CPU per operation over the default backing to the same subject over a per-worker Fibonacci buddy region (the buddy alone is compared with the native control). Above 1 means the buddy is cheaper.\n")
+  print("| Language | Workers | Trace | buddy alone | quarter64 | fib64 |")
+  print("|---|---:|---|---:|---:|---:|")
+  for _, k in ipairs(kinds) do
+    local by = cpu[k.key]
+    local cells = {}
+    for _, p in ipairs(pairs_) do
+      local base = by[p[2] or control[k.lang]]
+      local ratios = {}
+      for pair, c in pairs(by[p[1]] or {}) do
+        if base and base[pair] then ratios[#ratios + 1] = base[pair] / c end
+      end
+      if #ratios == 0 then
+        cells[#cells + 1] = "–"
+      else
+        local m, lo, hi = median_spread(ratios)
+        cells[#cells + 1] = ("%.2f (%.2f–%.2f)"):format(m, lo, hi)
+      end
+    end
+    print(("| %s | %d | %s | %s |"):format(k.lang, k.workers, k.kind, table.concat(cells, " | ")))
+  end
+  print("\nHeld capacity in KiB (peak / idle), Zig, medians over seeds. Over the default backing, held excludes the backing allocator's own rounding; a buddy region's held capacity includes it.\n")
+  print("| Trace | requested peak | buddy | quarter64 | buddy_quarter64 | fib64 | buddy_fib64 |")
+  print("|---|---:|---:|---:|---:|---:|---:|")
+  for _, kd in ipairs(mkinds) do
+    local cells = {}
+    for _, s in ipairs({ "buddy", "quarter64", "buddy_quarter64", "fib64", "buddy_fib64" }) do
+      local e = mk[kd].s[s]
+      if e then
+        cells[#cells + 1] = ("%.0f / %.0f"):format(median_spread(e.held) / 1024, median_spread(e.idle) / 1024)
+      else
+        cells[#cells + 1] = "–"
+      end
+    end
+    print(("| %s | %.0f | %s |"):format(kd, median_spread(mk[kd].req) / 1024, table.concat(cells, " | ")))
+  end
+end

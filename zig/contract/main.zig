@@ -1,10 +1,14 @@
 //! Runs shared contract scenarios against the public Zig API.
 //!
-//! Usage: thunderstralloc-contract-zig SCENARIO.scn...
+//! Usage: thunderstralloc-contract-zig FILE...
+//!
+//! `.scn` files are scenarios; `.vectors` files are Fibonacci buddy replay
+//! vectors.
 
 const std = @import("std");
 const scenario = @import("scenario.zig");
 const run = @import("run.zig");
+const vectors = @import("vectors.zig");
 
 test {
     _ = scenario;
@@ -31,6 +35,14 @@ pub fn main(init: std.process.Init) !void {
             failed += 1;
             continue;
         };
+        if (std.mem.endsWith(u8, path, ".vectors")) {
+            var msg_buf: [256]u8 = undefined;
+            if (try vectors.run(gpa, text, out, &msg_buf)) |msg| {
+                try out.print("FAIL {s}: {s}\n", .{ path, msg });
+                failed += 1;
+            } else try out.print("ok {s}\n", .{path});
+            continue;
+        }
         var d: scenario.Diagnostic = .{};
         const s = scenario.parse(arena.allocator(), text, &d) catch {
             try out.print("FAIL {s}: line {d}: {s}\n", .{ path, d.line, d.message });

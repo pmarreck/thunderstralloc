@@ -12,7 +12,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
-use thunderstralloc::{Cache, Policy, Pool, Stats, ThreadCached};
+use thunderstralloc::{BuddyStats, Cache, FibBuddy, Policy, Pool, Stats, ThreadCached};
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -25,9 +25,16 @@ enum Kind {
     System,
     ThreadCached,
     Policy(Policy),
+    /// Each worker over its own Fibonacci buddy region: alone, or under a
+    /// cache policy, so the policy is held fixed while only the backing
+    /// allocator changes.
+    Buddy(Option<Policy>),
 }
 
-const SUBJECTS: [(&str, Kind); 11] = [
+/// Region index 27: 514,229 units, about 7.8 MiB per worker.
+const BUDDY_TOP: u8 = 27;
+
+const SUBJECTS: [(&str, Kind); 14] = [
     ("system", Kind::System),
     ("threadcached", Kind::ThreadCached),
     ("native", Kind::Policy(Policy::NATIVE)),
@@ -39,6 +46,9 @@ const SUBJECTS: [(&str, Kind); 11] = [
     ("quartercap", Kind::Policy(Policy::QUARTERCAP)),
     ("fib64", Kind::Policy(Policy::FIB64)),
     ("hybrid", Kind::Policy(Policy::HYBRID)),
+    ("buddy", Kind::Buddy(None)),
+    ("buddy_quarter64", Kind::Buddy(Some(Policy::QUARTER64))),
+    ("buddy_fib64", Kind::Buddy(Some(Policy::FIB64))),
 ];
 
 /// The whole-program front end, used explicitly rather than installed.
@@ -286,6 +296,7 @@ fn main() {
             }
             let policy = match kind {
                 Kind::Policy(p) => p,
+                Kind::Buddy(_) => Policy::NATIVE,
                 _ if memory => continue, // direct controls hold nothing idle
                 _ => Policy::NATIVE,
             };
@@ -301,35 +312,73 @@ fn main() {
             let n = if memory { 1 } else { workers };
             let start = AtomicU32::new(0);
             let (warmup, timed) = if memory { (0, 1) } else { (2, passes) };
-            let results: Vec<(u64, Option<Stats>)> = std::thread::scope(|s| {
+            let results: Vec<(u64, Option<Stats>, Option<BuddyStats>)> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..n)
                     .map(|_| {
                         let (pool, events, start) = (&pool, &events, &start);
-                        s.spawn(move || match kind {
-                            Kind::System => {
-                                replay(&mut Direct(&System), events, warmup, timed, start, n)
-                            }
-                            Kind::ThreadCached => {
-                                replay(&mut Direct(&THREAD_CACHED), events, warmup, timed, start, n)
-                            }
-                            Kind::Policy(_) => {
-                                replay(&mut Cache::new(pool), events, warmup, timed, start, n)
-                            }
+                        s.spawn(move || {
+                            let (cpu, stats) = match kind {
+                                Kind::System => {
+                                    replay(&mut Direct(&System), events, warmup, timed, start, n)
+                                }
+                                Kind::ThreadCached => replay(
+                                    &mut Direct(&THREAD_CACHED),
+                                    events,
+                                    warmup,
+                                    timed,
+                                    start,
+                                    n,
+                                ),
+                                Kind::Policy(_) => {
+                                    replay(&mut Cache::new(pool), events, warmup, timed, start, n)
+                                }
+                                Kind::Buddy(p) => {
+                                    let region = FibBuddy::new(System, BUDDY_TOP).expect("region");
+                                    let Some(p) = p else {
+                                        let r = replay(
+                                            &mut Direct(&region),
+                                            events,
+                                            warmup,
+                                            timed,
+                                            start,
+                                            n,
+                                        );
+                                        return (r.0, r.1, Some(region.stats()));
+                                    };
+                                    let pool = Pool::new(region, p).expect("policy");
+                                    let r = replay(
+                                        &mut Cache::new(&pool),
+                                        events,
+                                        warmup,
+                                        timed,
+                                        start,
+                                        n,
+                                    );
+                                    return (r.0, r.1, Some(pool.backing().stats()));
+                                }
+                            };
+                            (cpu, stats, None)
                         })
                     })
                     .collect();
                 handles.into_iter().map(|h| h.join().unwrap()).collect()
             });
-            for (w, (cpu, stats)) in results.into_iter().enumerate() {
+            for (w, (cpu, stats, buddy)) in results.into_iter().enumerate() {
                 let s = stats.unwrap_or_default();
+                let (mut peak_held, mut residual) =
+                    (held.peak.load(Relaxed), held.live.load(Relaxed));
+                if let Some(b) = buddy {
+                    // Held capacity is what the region handed out; the region
+                    // itself is fixed. Nothing may overflow it here.
+                    assert_eq!(b.overflow, 0, "buddy region overflowed");
+                    (peak_held, residual) = (b.peak_allocated_units * 16, b.allocated_units * 16);
+                }
                 if memory {
                     println!(
-                        "rust,{name},{subject},{},{},{},{},{},{}",
+                        "rust,{name},{subject},{},{},{},{peak_held},{residual},{}",
                         s.misses,
                         s.peak_idle_bytes,
                         s.idle_bytes,
-                        held.peak.load(Relaxed),
-                        held.live.load(Relaxed),
                         requested_peak(&events)
                     );
                 } else {

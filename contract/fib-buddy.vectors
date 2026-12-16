@@ -1,0 +1,8 @@
+# Fibonacci buddy replay vectors: vector SEED TOP STEPS HASH
+# See zig/contract/vectors.zig or rust/contract/src/vectors.rs. The Zig and
+# Rust implementations each produced these hashes independently.
+vector 1 6 500 0x99ae0e0ad3df9f85
+vector 2 10 2000 0x84588ea783393a86
+vector 42 14 5000 0x63bc2423dcb7ba72
+vector 0x5eed 18 20000 0x60c173ee4704e41e
+vector 7 22 50000 0x615afed599148fef
