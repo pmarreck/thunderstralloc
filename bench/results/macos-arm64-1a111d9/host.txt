@@ -1,0 +1,7 @@
+revision: 1a111d9
+os: Darwin 27.2.0
+arch: arm64
+cpu: Apple M4 Max
+affinity: unenforced
+passes: one worker 48, twelve workers 12 per worker
+toolchains: Zig 0.17.1 and Rust 1.99.1 from nixpkgs 78cc855faf4382e44b781c23bf9f456b924ef0e2
