@@ -43,7 +43,7 @@ let
     installPhase = ''
       runHook preInstall
       mkdir -p "$out/bin" "$out/libexec/thunderstralloc"
-      sed -n 's/^ *Executable unittests [^ ]* (\(.*\))$/\1/p' test-build.log > executables
+      sed -n 's/^ *Executable .* (\(.*\))$/\1/p' test-build.log > executables
       test -s executables
       while read -r exe; do
         name=$(basename "$exe")

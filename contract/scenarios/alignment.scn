@@ -1,0 +1,28 @@
+# Alignment up to 16 bytes shares classes; larger alignment passes through
+# and keeps its alignment across reallocation.
+policy quarter64
+alloc c 100 align=16
+free c
+alloc d 100 align=1
+same d c
+alloc e 100 align=8
+differ e c
+expect hits=1 misses=2 passthrough=0
+alloc line 64 align=32
+alloc cache 64 align=64
+alloc page 4096 align=4096
+alloc huge 2097152 align=65536
+expect passthrough=4 backing_live_bytes=2101600
+realloc page 8192        # both sizes pass through: still page-aligned
+realloc page 100         # alignment keeps it out of the classes
+realloc huge 4194304
+realloc line 16
+expect idle_blocks=0             # Zig may count extra pass-through requests here
+free d
+free e
+free line
+free cache
+free page
+free huge
+trim
+expect backing_live_blocks=0

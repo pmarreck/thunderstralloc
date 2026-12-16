@@ -72,7 +72,9 @@ above four units) and Fibonacci numbers of units. Capacities range up to
   returns false and `remap` returns null otherwise. Rust `reallocate`
   allocates, copies the smaller size and releases the old block.
 - When both sizes pass through, resizing is delegated to the backing
-  allocator.
+  allocator. In Zig a refused remap makes the caller allocate, copy and
+  free, which counts as another pass-through request; Rust calls the
+  backing `realloc` once.
 - A failed resize or reallocation leaves the original block live and
   unchanged.
 

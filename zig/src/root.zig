@@ -21,4 +21,5 @@ test {
     _ = classes;
     _ = pool;
     _ = cache;
+    _ = @import("lifetime_test.zig");
 }

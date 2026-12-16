@@ -40,8 +40,8 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
     run_suite "$(basename "$exe")" "$exe"
     ran=$((ran + 1))
 done
-# Zig library, Zig runner, Rust library and Rust runner unit executables.
-[ "$ran" -ge 4 ] || fail "expected at least 4 unit test executables, ran $ran"
+# Zig library and runner, Rust library, runner and lifetime test executables.
+[ "$ran" -ge 5 ] || fail "expected at least 5 test executables, ran $ran"
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.

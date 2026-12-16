@@ -1,0 +1,21 @@
+# Shrinking stays in place within a class and moves to a smaller class.
+policy quarter64
+alloc a 1000             # 63 units: capacity 64 units
+realloc a 1010           # still 64 units
+stayed a
+realloc a 993            # 63 units: same class
+stayed a
+realloc a 500            # 32 units: moves; the 1024-byte block is cached
+moved a
+expect idle_blocks=1 idle_bytes=1024 backing_live_bytes=1536
+alloc b 1000             # reuses the cached 1024-byte block
+expect hits=1 idle_blocks=0
+realloc b 20000          # grows out of the classes
+moved b
+realloc b 18000          # shrinks within the pass-through range
+realloc b 16384          # shrinks back into the largest class
+moved b
+free a
+free b
+trim
+expect backing_live_blocks=0

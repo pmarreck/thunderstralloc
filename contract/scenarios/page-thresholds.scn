@@ -1,0 +1,29 @@
+# Cached requests around page, slab and mmap thresholds round to their class.
+policy quarter64 max_size=16777216
+alloc a 4095             # 256 units: capacity 256 units, 4096 bytes
+free a
+alloc b 4096
+same b a
+alloc c 4097             # 257 units: capacity 320 units, 5120 bytes
+expect backing_live_bytes=9216
+alloc d 65535            # 4096 units: 65536 bytes
+free d
+alloc e 65536
+same e d
+alloc f 65537            # 4097 units: capacity 5120 units, 81920 bytes
+expect backing_live_bytes=156672
+alloc g 131071           # 8192 units: 131072 bytes
+free g
+alloc h 131072
+same h g
+alloc i 131073           # 8193 units: capacity 10240 units, 163840 bytes
+expect backing_live_bytes=451584 misses=6 hits=3
+free b
+free c
+free e
+free f
+free h
+free i
+expect idle_blocks=6 idle_bytes=451584
+trim
+expect backing_live_blocks=0
