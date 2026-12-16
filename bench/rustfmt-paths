@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Replay the same single-thread program through each path in a fresh process.
+# Usage: bench/rustfmt-paths RECORDINGS_DIR NEW_OUTPUT_DIR
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+source apps/measurement-checks.bash
+scratch=$(mktemp -d)
+trap 'rm -rf -- "${scratch:?}"' EXIT
+pin=()
+affinity=unenforced
+if [ "${1:-}" = --self-test ]; then
+    lua=$2 bench=$3 core=$4 alloc=$4
+    out="$scratch/results"
+    mkdir "$out"
+else
+    [ "$#" = 2 ] || { echo "usage: bench/rustfmt-paths RECORDINGS_DIR NEW_OUTPUT_DIR" >&2; exit 2; }
+    core="$1/rustfmt-core.tsa" alloc="$1/rustfmt-alloc.tsa" out=$2
+    lua="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit"
+    bench="$(nix build --no-link --print-out-paths .#rust)/bin/thunderstralloc-bench"
+    case $(uname -s) in
+        Linux)
+            affinity=${PERFORMANCE_CPUS:-16}
+            pin=(taskset -c "$affinity")
+            hash=(sha256sum)
+            ;;
+        Darwin) hash=(shasum -a 256) ;;
+        *) echo "unsupported host" >&2; exit 2 ;;
+    esac
+    mkdir -p -- "$(dirname "$out")"
+    mkdir -- "$out"
+fi
+
+program="$scratch/rustfmt.tsr"
+"$lua" bench/rustfmt-paths.lua prepare "$core" "$alloc" "$program" > "$out/operations.csv"
+if [ "$1" != --self-test ]; then
+    {
+        benchmark_provenance
+        echo "system: $(uname -sm)"
+        echo "affinity: $affinity"
+        echo "5 rounds, 1 warmup and 2 timed passes per fresh process"
+        "${hash[@]}" "$core" "$alloc" "$program" | awk '{sub(/^.*\//,"",$2); print $1, $2}'
+    } > "$out/host.txt"
+fi
+
+# Rotate both policies and all five paths. Each path appears exactly
+# once at each position for each policy over the five rounds.
+paths=(system legacy direct shared threadcached)
+echo 'round,path,policy,core_ops,core_cpu_ns,alloc_ops,alloc_cpu_ns,hits,misses,passthrough,released,peak_idle_bytes' > "$out/samples.csv"
+for round in 1 2 3 4 5; do
+    policies=(quarter64 quartercap)
+    if (( round % 2 == 0 )); then policies=(quartercap quarter64); fi
+    for policy in "${policies[@]}"; do
+        for ((i=0; i<5; i++)); do
+            path=${paths[(i + round - 1) % 5]}
+            row=$("${pin[@]}" "$bench" program-path "$path" "$policy" 2 "$program")
+            [[ "$row" = "$path,$policy,"* ]] || { echo "wrong path: $row" >&2; exit 1; }
+            printf '%s,%s\n' "$round" "$row" >> "$out/samples.csv"
+        done
+    done
+    echo "round $round complete" >&2
+done
+
+summarize() { "$lua" bench/rustfmt-paths.lua summary "$out/operations.csv" "$1"; }
+summarize "$out/samples.csv" > "$out/summary.csv"
+if [ "$1" = --self-test ]; then
+    sed '$d' "$out/samples.csv" > "$scratch/short"
+    awk -F, 'BEGIN{OFS=","} $2=="threadcached" && NR==6 {$8++} {print}' "$out/samples.csv" > "$scratch/wrong"
+    for bad in short wrong; do
+        if summarize "$scratch/$bad" 2> "$scratch/error"; then
+            echo "accepted $bad data" >&2
+            exit 1
+        fi
+        grep -Eq 'missing path|cache counters differ' "$scratch/error"
+    done
+    echo "Rust path comparison checks passed"
+else
+    cat "$out/summary.csv"
+fi

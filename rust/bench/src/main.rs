@@ -16,6 +16,7 @@ use thunderstralloc::{BuddyStats, Cache, FibBuddy, Policy, Pool, Stats, ThreadCa
 use thunderstralloc_record::{Config as RecordConfig, Recorded, Recorder};
 
 mod program;
+mod program_paths;
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -96,8 +97,8 @@ fn thread_cpu_ns() -> u64 {
     t.sec as u64 * 1_000_000_000 + t.nsec as u64
 }
 
-/// Counts capacity held from the system allocator in memory mode. In cpu
-/// mode it only forwards, so timing excludes the shared counters.
+/// Counts capacity held from System. Default GlobalAlloc::realloc counts
+/// both blocks during a copy. Use System itself for timed program replay.
 #[derive(Default)]
 struct Held {
     counting: bool,
@@ -399,7 +400,7 @@ fn program_mode(passes: usize, round: usize, path: &str) {
                 );
             }
             Kind::Policy(policy) => {
-                let pool = Pool::new(Held::default(), policy).expect("policy");
+                let pool = program_paths::direct_pool(policy);
                 let mut caches = program::Caches((0..threads).map(|_| Cache::new(&pool)).collect());
                 print(
                     subject,
@@ -429,6 +430,9 @@ fn program_mode(passes: usize, round: usize, path: &str) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.get(1).is_some_and(|m| m == "program-path") {
+        return program_paths::run(&a[2..]);
+    }
     if a.get(1).is_some_and(|m| m == "record") {
         return record_mode(&a[2..]);
     }
@@ -443,6 +447,7 @@ fn main() {
         eprintln!("usage: thunderstralloc-bench cpu|memory WORKERS PASSES ROUND TRACE...");
         eprintln!("       thunderstralloc-bench record TRACE...");
         eprintln!("       thunderstralloc-bench program PASSES ROUND PROGRAM.tsr");
+        eprintln!("       thunderstralloc-bench program-path PATH POLICY PASSES PROGRAM.tsr");
         std::process::exit(2);
     }
     let memory = match a[1].as_str() {
