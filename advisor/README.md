@@ -54,17 +54,32 @@ the application pays at startup. Replayed ratios
 depend on the harness: Zig caching policies rate up to 20 to 26% lower in
 program replay than in the fixture benchmark (`bench/harness-agreement`).
 
-Rust recommendations apply to a direct `Cache` per recorded thread.
-The timed path uses `System` as its backing, including for resizes outside
-the cache. The separate capacity counter can count both blocks during a
-resize that copies data.
+## Choosing a Rust allocation path
 
-An application that installs `ThreadCached` as its global allocator also
-pays for thread-local access and reentry checks. In the
-[rustfmt replay](../docs/plan_context/applications.md#comparing-rust-allocation-paths),
+Use `--lang rust --native system` and select the interface the program uses.
+
+| Option | What gets timed | Input |
+|---|---|---|
+| `--rust-path direct` (default) | Direct calls to a worker's `Cache` over `System` | One cache per recorded thread, replayed serially |
+| `--rust-path threadcached` | `GlobalAlloc` calls through `&'static ThreadCached`, including thread-local lookup and reentry checks | One recorded thread in each input |
+
+Both modes use System's own resize operation outside the cache. Direct
+replay measures capacity separately and can count both blocks during a
+resize that copies data. Global replay reads peak idle capacity from the
+actual thread cache, including warm-up. Neither measures the application's
+resident memory.
+
+A thread binds to its first pool. Global replay therefore starts a fresh
+process for each policy and control in each round and rotates their order.
+Only the replayed operations use the allocator under test. Process startup,
+trace parsing and warm-up are outside the thread CPU measurements.
+Use `--validate` for a separate input or `--split` for two parts of one
+trace. A multithreaded trace on either side fails with a diagnostic.
+
+In the [rustfmt comparison](../docs/plan_context/applications.md#comparing-rust-allocation-paths),
 the decision for the same policy changed from `recommend` with direct
 calls to `stay-native` with `ThreadCached` on both hosts. Verify CPU,
-peak memory and output with the path the application actually uses.
+peak memory and output in the application before switching.
 
 ## TSR1 replay programs
 
@@ -87,6 +102,8 @@ releasing every object still live, so a replay can repeat it.
 
 ## Tests
 
-`luajit advisor/test.lua` checks the reader, the merge, slot assignment,
-the encoding and every decision rule on fixed inputs. Measured outcomes
-depend on the host and are not asserted in tests.
+`./test` runs `advisor/test.lua` for the reader, merge, slot assignment,
+encoding, sample validation and decision rules. It also runs
+`advisor/test-threadcached` against a real export and the packaged Rust
+benchmark. It checks both split modes, all policies, the controls, and
+rejection of multithreaded inputs. The measured winner depends on the host.
