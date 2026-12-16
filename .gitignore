@@ -1,0 +1,5 @@
+/inbox/
+/result
+/.zig-cache/
+/zig-out/
+/target/
