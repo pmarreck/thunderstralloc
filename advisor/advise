@@ -97,17 +97,13 @@ for round = 0, opts.rounds - 1 do
 end
 os.remove(program_path)
 
--- Controls are the allocators a program can use without this library; only
--- the program's own one is compared, the others are shown as baselines.
-local controls = { smp = true, c = true, system = true }
+-- Standard allocators are the ones a program can use without this library.
+-- The program's own is the baseline; the others compete with the policies,
+-- since switching to one may beat every policy.
+local standard = { smp = true, c = true, system = true }
 local native = opts.native or (opts.lang == "zig" and "smp" or "system")
-if not controls[native] then fail("unknown native control " .. native) end
-local candidates, baselines = {}, {}
-for _, row in ipairs(rows) do
-  if row.subject == native or not controls[row.subject] then candidates[#candidates + 1] = row
-  else baselines[#baselines + 1] = row end
-end
-local result = decide.decide({ summary = trace.summary, native = native, rows = candidates, memory = memory })
+if not standard[native] then fail("unknown native allocator " .. native) end
+local result = decide.decide({ summary = trace.summary, native = native, standard = standard, rows = rows, memory = memory })
 
 -- Recording cost on this host for this program: recording over native.
 local function per_op(list, subject)
@@ -122,19 +118,6 @@ local function per_op(list, subject)
   return by
 end
 local nat, rec = per_op(rows, native), per_op(recording, "recording")
-for subject in pairs(controls) do
-  local other = per_op(baselines, subject)
-  local ratios = {}
-  for r, n in pairs(nat) do
-    local o = other[r]
-    if o and o.ops > 0 then ratios[#ratios + 1] = (n.cpu / n.ops) / (o.cpu / o.ops) end
-  end
-  table.sort(ratios)
-  if #ratios > 0 then
-    result.baselines = result.baselines or {}
-    result.baselines[#result.baselines + 1] = ("%s: median ratio %.2f against %s"):format(subject, ratios[math.floor((#ratios + 1) / 2)], native)
-  end
-end
 local costs = {}
 for r, n in pairs(nat) do
   local c = rec[r]
@@ -155,10 +138,10 @@ for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
 print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
 for _, c in ipairs(result.candidates) do
   local m = c.memory
-  print(("  %-11s median %.2f (rounds %.2f to %.2f), peak idle %.0f KiB%s"):format(c.subject, c.choose.median or 0, c.choose.low, c.choose.high,
-    (m.peak_idle_bytes or 0) / 1024, c.within_budget and "" or " (over budget)"))
+  local memory_note = c.standard and "standard allocator, its own retention not measured"
+    or ("peak idle %.0f KiB%s"):format((m.peak_idle_bytes or 0) / 1024, c.within_budget and "" or " (over budget)")
+  print(("  %-11s median %.2f (rounds %.2f to %.2f), %s"):format(c.subject, c.choose.median or 0, c.choose.low, c.choose.high, memory_note))
 end
-for _, b in ipairs(result.baselines or {}) do print("Other control " .. b) end
 if #costs > 0 then
   local mid = costs[math.floor((#costs + 1) / 2)]
   print(("Recording cost on this host: %.1f ns per operation over native (%.2f times), median of %d rounds"):format(mid.ns, mid.factor, #costs))

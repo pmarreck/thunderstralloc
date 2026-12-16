@@ -4,6 +4,9 @@
 -- Input: {
 --   summary = TSA1 summary of the recorded run,
 --   native = name of the native control subject,
+--   standard = set of subjects that are standard allocators rather than
+--              policies of this library; they compete like any candidate,
+--              and recommending one means switching the program to it,
 --   rows = { { subject, part = "choose" | "validate", round, ops, cpu_ns }, ... },
 --   memory = { [subject] = { peak_idle_bytes, peak_held_bytes } },
 --   band = noise band on CPU ratios (default 0.05),
@@ -99,6 +102,7 @@ function M.decide(input)
     if subject ~= input.native then
       local mem = (input.memory or {})[subject] or {}
       local c = { subject = subject, choose = stats(ratios(by, input.native, subject, "choose")), memory = mem }
+      c.standard = (input.standard or {})[subject] == true
       c.within_budget = (mem.peak_idle_bytes or 0) <= budget
       result.candidates[#result.candidates + 1] = c
       if c.within_budget and c.choose.n > 0 and (not best or c.choose.median > best.choose.median) then best = c end
@@ -108,6 +112,7 @@ function M.decide(input)
   result.idle_budget = budget
   if not best then return finish("stay-native", "every policy exceeds the idle-memory budget") end
   result.policy = best.subject
+  result.standard = best.standard
   result.choose = best.choose
 
   if best.choose.median <= 1 + band then
@@ -121,6 +126,9 @@ function M.decide(input)
   if held_out.n == 0 then return finish("abstain", "no held-out measurements") end
   if held_out.median <= 1 + band then
     return finish("abstain", ("%s was chosen at %.2f but the held-out work gives %.2f"):format(best.subject, best.choose.median, held_out.median))
+  end
+  if best.standard then
+    return finish("recommend", ("%s: switch the program to this standard allocator; %.2f times cheaper per operation when chosen, %.2f on held-out work"):format(best.subject, best.choose.median, held_out.median))
   end
   return finish("recommend", ("%s: %.2f times cheaper per operation when chosen, %.2f on held-out work"):format(best.subject, best.choose.median, held_out.median))
 end
@@ -141,6 +149,21 @@ local function rows_for(spec)
 end
 local base = { allocs = 50000, events = 100000, peak_live_bytes = 1 << 20, threads = 1, flags = 0 }
 local function check(cond, msg) if not cond then error(msg, 2) end end
+
+M.tests["a standard allocator that beats every policy is recommended as one"] = function()
+  local r = M.decide({ summary = base, native = "c", standard = { smp = true, c = true }, rows = rows_for({
+    c = { choose = { 100, 100, 100 }, validate = { 100, 100, 100 } },
+    smp = { choose = { 50, 52, 51 }, validate = { 50, 50, 50 } },
+    pow64 = { choose = { 75, 74, 76 }, validate = { 75, 75, 75 } },
+  }) })
+  check(r.outcome == "recommend", "outcome " .. r.outcome)
+  check(r.policy == "smp", "chose " .. tostring(r.policy))
+  check(r.standard == true, "not marked as a standard allocator")
+  check(r.reasons[1]:find("switch", 1, true), "reason does not say to switch: " .. r.reasons[1])
+  for _, c in ipairs(r.candidates) do
+    check((c.subject == "smp") == (c.standard == true), c.subject .. " marked wrongly")
+  end
+end
 
 M.tests["a clear and confirmed win is recommended"] = function()
   local r = M.decide({ summary = base, native = "system", rows = rows_for({
