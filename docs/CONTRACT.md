@@ -59,13 +59,15 @@ above four units) and Fibonacci numbers of units. Capacities range up to
 - **Rust.** A `Cache` borrows its pool and is used through `&mut self`, so
   one thread uses it at a time. Other threads release blocks through their
   own cache or through `&Pool`.
-- **Rust whole-program selection.** `ThreadCached` is a `GlobalAlloc` for a
-  `static` (normally `#[global_allocator]`). Each thread's first request
-  creates its cache in thread-local storage; thread exit tears it down. A
+- **Rust whole-program selection.** `&'static ThreadCached` implements
+  `GlobalAlloc`. The compiler requires a pool that outlives every thread.
+  Each thread's first request creates its cache in thread-local storage.
+  Thread exit tears it down. A
   block released on another thread goes to that thread's cache. Reentrant
   requests (for example while thread-local storage registers its
   destructor) and requests after a thread's cache is destroyed use the pool
-  directly. Dropping a `ThreadCached` that any thread has used aborts.
+  directly. A second allocator on the same thread uses its own pool
+  directly, leaving the first allocator's cache alone.
 - **Zig.** The thread that calls `Cache.init` owns the cache. Its allocator
   handle may be used from any thread: non-owner calls bypass the idle lists
   and use the pool's thread-safe path. `deinit` must run on the owner before

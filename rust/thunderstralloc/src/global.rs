@@ -1,11 +1,12 @@
 //! Whole-program selection: a `GlobalAlloc` with one cache per thread.
 //!
-//! ```ignore
+//! ```
 //! use std::alloc::System;
 //! use thunderstralloc::{Policy, ThreadCached};
 //!
 //! #[global_allocator]
-//! static GLOBAL: ThreadCached = ThreadCached::new(&System, Policy::QUARTER64);
+//! static GLOBAL: &ThreadCached = &ThreadCached::new(&System, Policy::QUARTER64);
+//! assert!(GLOBAL.thread_stats().is_some());
 //! ```
 //!
 //! Each thread's first request creates its cache in thread-local storage.
@@ -15,13 +16,11 @@
 //! thread-local setup, or after the slot is destroyed at thread exit) use
 //! the pool directly, which applies the same capacities.
 //!
-//! A `ThreadCached` must live for the whole program: use it as a `static`.
-//! Dropping one that a thread has used aborts the process, because thread
-//! caches may still refer to its pool.
+//! Only a static reference implements `GlobalAlloc`. The compiler checks that
+//! the pool outlives every thread that can borrow it.
 //!
-//! Raw pointers from `GlobalAlloc` and the static lifetime of the pool have
-//! no safe equivalent here, so this module allows `unsafe` under the
-//! crate-level deny.
+//! Raw pointers from `GlobalAlloc` have no safe equivalent here, so this
+//! module allows `unsafe` under the crate-level deny.
 #![allow(unsafe_code)]
 
 use crate::cache::{Cache, Stats};
@@ -29,7 +28,6 @@ use crate::pool::{Policy, Pool};
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::{Cell, RefCell};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// A backing allocator reached through a static reference.
 #[derive(Clone, Copy)]
@@ -58,8 +56,6 @@ unsafe impl GlobalAlloc for StaticBacking {
 type ThreadCache = Cache<'static, StaticBacking>;
 
 struct Slot {
-    /// The pool this thread's cache belongs to, or null before first use.
-    pool: Cell<*const Pool<StaticBacking>>,
     cache: RefCell<Option<ThreadCache>>,
 }
 
@@ -76,13 +72,28 @@ thread_local! {
     /// Set while this thread is inside the cache. It has no destructor, so
     /// it never needs registration and is available during thread exit.
     static BUSY: Cell<bool> = const { Cell::new(false) };
-    static SLOT: Slot = const { Slot { pool: Cell::new(ptr::null()), cache: RefCell::new(None) } };
+    static SLOT: Slot = const { Slot { cache: RefCell::new(None) } };
 }
 
 /// A process-wide allocator with one bounded cache per thread.
+///
+/// A thread must never retain a cache that borrows a movable pool.
+///
+/// ```compile_fail,E0597
+/// use std::alloc::System;
+/// use thunderstralloc::{Policy, ThreadCached};
+/// let local = ThreadCached::new(&System, Policy::QUARTER64);
+/// let _ = local.thread_stats();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use std::alloc::{GlobalAlloc, System};
+/// use thunderstralloc::{Policy, ThreadCached};
+/// fn takes_allocator(_: impl GlobalAlloc) {}
+/// takes_allocator(ThreadCached::new(&System, Policy::QUARTER64));
+/// ```
 pub struct ThreadCached {
     pool: Pool<StaticBacking>,
-    bound: AtomicBool,
 }
 
 impl ThreadCached {
@@ -90,10 +101,7 @@ impl ThreadCached {
     /// invalid policy.
     pub const fn new(backing: &'static (dyn GlobalAlloc + Sync), policy: Policy) -> Self {
         match Pool::new(StaticBacking(backing), policy) {
-            Ok(pool) => Self {
-                pool,
-                bound: AtomicBool::new(false),
-            },
+            Ok(pool) => Self { pool },
             Err(_) => panic!("invalid thunderstralloc policy"),
         }
     }
@@ -103,38 +111,30 @@ impl ThreadCached {
     }
 
     /// Counters for the calling thread's cache, if it has one.
-    pub fn thread_stats(&self) -> Option<Stats> {
+    pub fn thread_stats(&'static self) -> Option<Stats> {
         self.with_cache(|c| c.stats())
     }
 
     /// Return the calling thread's idle blocks to the backing allocator.
-    pub fn trim_thread(&self) {
+    pub fn trim_thread(&'static self) {
         self.with_cache(|c| c.trim());
     }
 
     /// Run `f` on this thread's cache, creating it on first use. `None` when
     /// the cache is unavailable or bound to another `ThreadCached`.
-    fn with_cache<R>(&self, f: impl FnOnce(&mut ThreadCache) -> R) -> Option<R> {
+    fn with_cache<R>(&'static self, f: impl FnOnce(&mut ThreadCache) -> R) -> Option<R> {
         if BUSY.with(|b| b.replace(true)) {
             return None;
         }
-        let me: *const Pool<StaticBacking> = &self.pool;
         let result = SLOT
             .try_with(|slot| {
                 // BUSY excludes reentry, so the borrow always succeeds.
                 let mut cache = slot.cache.try_borrow_mut().ok()?;
-                let bound = slot.pool.get();
-                if bound.is_null() {
-                    slot.pool.set(me);
-                    self.bound.store(true, Relaxed);
-                    // SAFETY: a used ThreadCached is never dropped (Drop
-                    // aborts), so its pool outlives every thread cache.
-                    let pool: &'static Pool<StaticBacking> = unsafe { &*me };
-                    *cache = Some(Cache::new(pool));
-                } else if bound != me {
+                let cache = cache.get_or_insert_with(|| Cache::new(&self.pool));
+                if !ptr::eq(cache.pool(), &self.pool) {
                     return None;
                 }
-                Some(f(cache.as_mut()?))
+                Some(f(cache))
             })
             .ok()
             .flatten();
@@ -143,18 +143,9 @@ impl ThreadCached {
     }
 }
 
-impl Drop for ThreadCached {
-    fn drop(&mut self) {
-        if *self.bound.get_mut() {
-            // Thread caches may still refer to this pool.
-            std::process::abort();
-        }
-    }
-}
-
 // SAFETY: blocks follow the pool's capacity mapping whichever path serves
 // them, so any thread's cache or the pool may release them.
-unsafe impl GlobalAlloc for ThreadCached {
+unsafe impl GlobalAlloc for &'static ThreadCached {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let result = match self.with_cache(|c| c.allocate(layout)) {
             Some(r) => r,

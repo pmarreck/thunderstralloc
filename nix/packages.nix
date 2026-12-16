@@ -64,6 +64,8 @@ let
       cargo clippy --offline --frozen --release --all-targets -- \
         -D warnings -D clippy::undocumented_unsafe_blocks
       cargo build --offline --frozen --release
+      # Includes compile-fail checks for the thread cache's static lifetime.
+      cargo test --offline --frozen --release -p thunderstralloc --doc
       cargo test --offline --frozen --release --no-run 2> test-build.log || { cat test-build.log; exit 1; }
       runHook postBuild
     '';

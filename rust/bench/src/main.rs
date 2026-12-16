@@ -73,7 +73,7 @@ const fn gcd(a: usize, b: usize) -> usize {
 }
 
 /// The whole-program front end, used explicitly rather than installed.
-static THREAD_CACHED: ThreadCached = ThreadCached::new(&System, Policy::QUARTER64);
+static THREAD_CACHED: &ThreadCached = &ThreadCached::new(&System, Policy::QUARTER64);
 
 #[repr(C)]
 struct Timespec {

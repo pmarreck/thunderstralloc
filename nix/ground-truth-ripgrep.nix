@@ -25,8 +25,8 @@ pkgs.ripgrep.overrideAttrs (old: {
     cat >>crates/core/main.rs <<'EOF'
 
 #[global_allocator]
-static THUNDERSTRALLOC: thunderstralloc::ThreadCached =
-    thunderstralloc::ThreadCached::new(&std::alloc::System, thunderstralloc::Policy::${policy});
+static THUNDERSTRALLOC: &thunderstralloc::ThreadCached =
+    &thunderstralloc::ThreadCached::new(&std::alloc::System, thunderstralloc::Policy::${policy});
 EOF
     cargo tree --offline -e normal >/dev/null
     # Only the library's own entry and ripgrep's dependency on it are new.

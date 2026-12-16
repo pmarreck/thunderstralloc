@@ -48,7 +48,7 @@ static BACKING: Counting = Counting {
 };
 
 #[global_allocator]
-static GLOBAL: ThreadCached = ThreadCached::new(&BACKING, Policy::QUARTER64);
+static GLOBAL: &ThreadCached = &ThreadCached::new(&BACKING, Policy::QUARTER64);
 
 /// Live backing blocks after the main thread's idle blocks are returned.
 fn settled() -> (i64, i64) {

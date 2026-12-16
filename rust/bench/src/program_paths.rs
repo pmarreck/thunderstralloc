@@ -22,7 +22,7 @@ pub fn threadcached(
     if p.threads != 1 {
         return Err("a single recorded thread is required");
     }
-    let timing = program::replay(&mut program::Global(allocator), p, passes, thread_cpu_ns);
+    let timing = program::replay(&mut program::Global(&allocator), p, passes, thread_cpu_ns);
     let stats = allocator.thread_stats().ok_or("cache unavailable")?;
     if stats.hits + stats.misses + stats.passthrough == 0 {
         return Err("no requests reached the thread cache");
@@ -53,7 +53,7 @@ fn measure(
         return Err("need timed passes and both parts of a program");
     }
     let allocator = match policy {
-        "quarter64" => &THREAD_CACHED,
+        "quarter64" => THREAD_CACHED,
         "quartercap" => &CAPPED,
         _ => return Err("expected quarter64 or quartercap"),
     };
@@ -158,6 +158,20 @@ mod tests {
             .join()
             .unwrap();
         }
+    }
+
+    #[test]
+    fn a_second_pool_cannot_reuse_the_first_threads_cache() {
+        std::thread::spawn(|| {
+            let p = sample();
+            let (_, before) = measure(&p, "threadcached", "quarter64", 1).unwrap();
+            // The second allocator must serve the full replay via its pool.
+            let other = measure(&p, "threadcached", "quartercap", 1);
+            assert_eq!(other.err(), Some("cache unavailable"));
+            assert_eq!(super::THREAD_CACHED.thread_stats(), Some(before));
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -38,7 +38,7 @@ EOF
 use thunderstralloc::{Policy, ThreadCached};
 
 #[global_allocator]
-static CACHE: ThreadCached = ThreadCached::new(&std::alloc::System, Policy::${pkgs.lib.toUpper policy});
+static CACHE: &ThreadCached = &ThreadCached::new(&std::alloc::System, Policy::${pkgs.lib.toUpper policy});
 
 pub fn thunderstralloc_stats() -> (&'static str, u64, u64, u64, u64) {
     let s = CACHE.thread_stats().expect("formatter thread cache");
