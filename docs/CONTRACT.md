@@ -49,7 +49,10 @@ above four units) and Fibonacci numbers of units. Capacities range up to
   single held block. Idle blocks store their list link in their first word,
   so metadata is fixed per cache (`classes × (pointer + count)`).
 - `trim` and cache teardown (Zig `deinit`, Rust `Drop`) return every idle
-  block to the backing allocator.
+  block to the backing allocator. Whether its pages then leave memory is the
+  backing allocator's policy: in testing, macOS's system allocator kept a
+  freed 4 MiB block resident, while Zig's page-backed large path and
+  direct mappings released theirs.
 
 ## Threads and lifetime
 

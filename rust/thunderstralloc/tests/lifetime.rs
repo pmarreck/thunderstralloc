@@ -110,9 +110,59 @@ fn remote_releases_race_the_owners_teardown_without_leaking() {
     }
 }
 
+use std::ffi::{c_int, c_void};
+
 unsafe extern "C" {
-    fn mincore(addr: *mut std::ffi::c_void, len: usize, vec: *mut u8) -> std::ffi::c_int;
-    fn getpagesize() -> std::ffi::c_int;
+    fn mincore(addr: *mut c_void, len: usize, vec: *mut u8) -> c_int;
+    fn getpagesize() -> c_int;
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: i64,
+    ) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+}
+
+#[cfg(target_os = "linux")]
+const MAP_ANONYMOUS: c_int = 0x20;
+#[cfg(target_os = "macos")]
+const MAP_ANONYMOUS: c_int = 0x1000;
+
+/// Maps every block and unmaps it on release, so residency after release
+/// reflects only what the cache still holds. System allocators may keep
+/// freed pages themselves: macOS kept a freed 4 MiB block resident.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Mapping;
+
+// SAFETY: each block is its own anonymous mapping, page-aligned (enough for
+// the layouts used here) and unmapped with the same length.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe impl GlobalAlloc for Mapping {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: an anonymous private mapping has no preconditions.
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                layout.size(),
+                3,
+                0x02 | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p as isize == -1 {
+            std::ptr::null_mut()
+        } else {
+            p.cast()
+        }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        // SAFETY: p is a mapping of exactly this length from alloc.
+        assert_eq!(unsafe { munmap(p.cast(), layout.size()) }, 0);
+    }
 }
 
 /// Resident pages spanned by a range; zero when it is no longer mapped.
@@ -137,7 +187,7 @@ fn resident_pages(addr: usize, len: usize) -> usize {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn cached_large_blocks_are_resident_until_teardown_and_absent_after() {
     let pool = Pool::new(
-        System,
+        Mapping,
         Policy {
             max_size: 16 << 20,
             ..Policy::QUARTER64
