@@ -3,6 +3,10 @@
 # program itself (apps/ground-truth). Built on demand; not part of `all`.
 { pkgs }:
 {
+  # ripgrep uses the System allocator; the advisor recommends a capped
+  # thread-cached policy (powcap on Linux, quartercap within noise of it).
+  ripgrep-powcap = import ./ground-truth-ripgrep.nix { inherit pkgs; policy = "POWCAP"; };
+
   # The Zig compiler links libc and therefore allocates with libc's malloc.
   # The advisor recommends SmpAllocator for it; this build uses SmpAllocator
   # and changes nothing else.

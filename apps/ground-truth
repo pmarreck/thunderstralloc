@@ -1,37 +1,49 @@
 #!/usr/bin/env bash
-# Check an advisor recommendation against the program itself: run each Zig
-# compiler workload from apps/record with the compiler as shipped (libc's
-# malloc) and as rebuilt with the recommended allocator (SmpAllocator,
-# nix/ground-truth.nix), and compare process CPU time and peak resident
-# memory.
+# Check advisor recommendations against the programs themselves: run each
+# recorded workload (apps/record) with the application as shipped and as
+# rebuilt with the advised allocator (nix/ground-truth*.nix), and compare
+# process CPU time and peak resident memory.
 #
-# usage: apps/ground-truth OUT_DIR [RUNS]
+# usage: apps/ground-truth OUT_DIR [RUNS [WORKLOAD...]]
 #
-# CPU is user plus system time of the whole process tree (GNU time, from
-# rusage). The two builds alternate, in reversed order on every other run,
-# each with a fresh compiler cache. Elapsed time is not measured.
+# Pairs: the Zig compiler with libc's malloc (shipped) and SmpAllocator
+# (advised); ripgrep with the System allocator (shipped) and this library's
+# thread-cached allocator with the powcap policy (advised). CPU is user
+# plus system time of the whole process tree (GNU time, from rusage). The
+# two builds alternate, in reversed order on every other run; compiler runs
+# start from a fresh cache. Elapsed time is not measured.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
-out=${1:?usage: apps/ground-truth OUT_DIR [RUNS]}
+out=${1:?usage: apps/ground-truth OUT_DIR [RUNS [WORKLOAD...]]}
 runs=${2:-5}
+[ $# -gt 2 ] && shift 2 || set --
+workloads=("$@")
+[ ${#workloads[@]} -gt 0 ] || workloads=(zig-tests zig-objcopy ripgrep-nixpkgs ripgrep-zig)
 mkdir -p "$out" || exit 1
 
 build() { nix build --no-link --print-out-paths "$@" | tail -1; }
-stock="$(build --inputs-from . nixpkgs#zig_0_17)/bin/zig" || exit 1
-smp="$(build .#zig-compiler-smp)/bin/zig" || exit 1
+zig_shipped="$(build --inputs-from . nixpkgs#zig_0_17)/bin/zig" || exit 1
+zig_advised="$(build .#zig-compiler-smp)/bin/zig" || exit 1
+rg_shipped="$(build --inputs-from . nixpkgs#ripgrep)/bin/rg" || exit 1
+rg_advised="$(build .#ripgrep-powcap)/bin/rg" || exit 1
 gnutime="$(build --inputs-from . nixpkgs#time)/bin/time" || exit 1
 luajit="$(build .#luajit)/bin/luajit" || exit 1
+nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
+ziglib="$(dirname "$zig_shipped")/../lib/zig"
+for f in "$nixpkgs/pkgs" "$ziglib/std"; do
+    [ -e "$f" ] || { echo "apps/ground-truth: missing $f" >&2; exit 1; }
+done
 scratch=$(mktemp -d) || exit 1
 trap 'rm -rf -- "${scratch:?}"' EXIT
 
-# workload ZIG NAME: one workload with a fresh cache, as apps/record runs it.
+# workload BINARY NAME: one run, as apps/record runs it.
 workload() {
-    local zig=$1 c="$scratch/cache"
-    local lib
-    lib="$(dirname "$zig")/../lib/zig"
+    local bin=$1 c="$scratch/cache"
     case $2 in
-    zig-tests) "$zig" test --test-no-exec --global-cache-dir "$c/g" --cache-dir "$c/l" zig/src/root.zig ;;
-    zig-objcopy) "$zig" build-exe -femit-bin="$c/objcopy" --global-cache-dir "$c/g" --cache-dir "$c/l" "$lib/compiler/objcopy.zig" ;;
+    zig-tests) "$bin" test --test-no-exec --global-cache-dir "$c/g" --cache-dir "$c/l" zig/src/root.zig ;;
+    zig-objcopy) "$bin" build-exe -femit-bin="$c/objcopy" --global-cache-dir "$c/g" --cache-dir "$c/l" "$ziglib/compiler/objcopy.zig" ;;
+    ripgrep-nixpkgs) "$bin" --no-config -j 12 -c fetchFromGitHub "$nixpkgs" ;;
+    ripgrep-zig) "$bin" --no-config -j 12 -c 'pub fn \w+\(' "$ziglib" ;;
     *) return 2 ;;
     esac
 }
@@ -40,17 +52,23 @@ workload() {
     echo "# commit $(git rev-parse --short=6 HEAD), $(uname -sm)"
     echo "workload,build,run,user_s,system_s,max_rss"
 } >"$out/ground-truth.csv"
-for name in zig-tests zig-objcopy; do
+for name in "${workloads[@]}"; do
+    case $name in
+    zig-*) shipped=$zig_shipped advised=$zig_advised ;;
+    ripgrep-*) shipped=$rg_shipped advised=$rg_advised ;;
+    *) echo "apps/ground-truth: unknown workload $name" >&2; exit 2 ;;
+    esac
     for run in $(seq 1 "$runs"); do
-        order=(stock smp)
-        [ $((run % 2)) = 0 ] && order=(smp stock)
+        order=(shipped advised)
+        [ $((run % 2)) = 0 ] && order=(advised shipped)
         for which in "${order[@]}"; do
-            zig=$stock
-            [ "$which" = smp ] && zig=$smp
+            bin=$shipped
+            [ "$which" = advised ] && bin=$advised
             rm -rf -- "${scratch:?}/cache"
+            # ripgrep exits 1 when a search finds nothing; every workload here finds matches.
             "$gnutime" -f "%U,%S,%M" -o "$scratch/time" \
-                bash -c "$(declare -f workload); $(declare -p scratch); workload $zig $name" >/dev/null 2>"$scratch/stderr" || {
-                echo "apps/ground-truth: $name with $which failed:" >&2
+                bash -c "$(declare -f workload); $(declare -p scratch nixpkgs ziglib); workload $bin $name" >/dev/null 2>"$scratch/stderr" || {
+                echo "apps/ground-truth: $name with the $which build failed:" >&2
                 cat "$scratch/stderr" >&2
                 exit 1
             }
@@ -61,12 +79,14 @@ for name in zig-tests zig-objcopy; do
 done
 
 "$luajit" - "$out/ground-truth.csv" <<'EOF'
-local cpu, rss = {}, {}
+local cpu, rss, order = {}, {}, {}
 for line in io.lines(arg[1]) do
   local name, which, _, user, sys, maxrss = line:match("^([%w-]+),(%a+),(%d+),([%d.]+),([%d.]+),(%d+)$")
   if name then
-    cpu[name] = cpu[name] or { stock = {}, smp = {} }
-    rss[name] = rss[name] or { stock = {}, smp = {} }
+    if not cpu[name] then
+      cpu[name], rss[name] = { shipped = {}, advised = {} }, { shipped = {}, advised = {} }
+      order[#order + 1] = name
+    end
     table.insert(cpu[name][which], tonumber(user) + tonumber(sys))
     table.insert(rss[name][which], tonumber(maxrss))
   end
@@ -75,9 +95,10 @@ local function median(xs)
   table.sort(xs)
   return xs[math.floor((#xs + 1) / 2)]
 end
-for _, name in ipairs({ "zig-tests", "zig-objcopy" }) do
+for _, name in ipairs(order) do
   local c, r = cpu[name], rss[name]
-  print(("%-11s CPU: libc malloc %.2f s, SmpAllocator %.2f s (%.2f times cheaper); peak RSS %d against %d (%.2f times), medians of %d runs"):format(
-    name, median(c.stock), median(c.smp), median(c.stock) / median(c.smp), median(r.stock), median(r.smp), median(r.smp) / median(r.stock), #c.stock))
+  local cs, ca, rs, ra = median(c.shipped), median(c.advised), median(r.shipped), median(r.advised)
+  print(("%-15s CPU shipped %.2f s, advised %.2f s (%.2f times cheaper); peak RSS shipped %d, advised %d (%.2f times); medians of %d runs (CPU ranges %.2f-%.2f and %.2f-%.2f)"):format(
+    name, cs, ca, cs / ca, rs, ra, ra / rs, #c.shipped, c.shipped[1], c.shipped[#c.shipped], c.advised[1], c.advised[#c.advised]))
 end
 EOF
