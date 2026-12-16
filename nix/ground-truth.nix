@@ -22,4 +22,9 @@
               std.heap.smp_allocator;'
     '';
   });
+} // pkgs.lib.optionalAttrs (builtins.elem pkgs.stdenv.hostPlatform.system [
+  "x86_64-linux" "aarch64-darwin"
+]) {
+  # Only these two hosts have rustfmt recommendations to check.
+  rustfmt-advised = import ./ground-truth-rustfmt.nix { inherit pkgs; };
 }

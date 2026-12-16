@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Compare the pinned formatter to the same package with a cached Rust driver.
+# Usage: apps/ground-truth-rustfmt NEW_OUTPUT_DIR [ODD_RUNS]
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+export LC_ALL=C
+unset TSA_RUSTFMT_STATS
+fail() { echo "ground-truth-rustfmt: $*" >&2; exit 1; }
+
+source apps/measurement-checks.bash || exit 1
+
+valid_stats() {
+    # Require workload-scale activity, not just a few startup hits. The
+    # smaller of the two recordings has over a million allocations.
+    awk -v policy="$2" '
+        NR == 1 && NF == 6 && $1 == "TSA_RUSTFMT_STATS" && $2 == policy &&
+        $3 ~ /^[1-9][0-9]*$/ && $3 >= 10000 && $4 ~ /^[1-9][0-9]*$/ &&
+        $5 ~ /^[0-9]+$/ && $6 ~ /^[1-9][0-9]*$/ { valid = 1 }
+        END { exit !(valid && NR == 1) }
+    ' "$1"
+}
+
+read_sample() {
+    awk -F, '
+        NF == 3 && $1 ~ /^[0-9]+[.][0-9]+$/ && $2 ~ /^[0-9]+[.][0-9]+$/ &&
+        $1 + $2 > 0 && $3 ~ /^[1-9][0-9]*$/ {valid = 1}
+        END {if (!(valid && NR == 1)) exit 1; print}
+    ' "$1"
+}
+
+# Exercise the same checks used to accept a measurement, without building
+# a compiler or timing a real formatter as part of the quick suite.
+self_test() {
+    local d=$1
+    printf 'Diff in a.rs:3:\n-xyz\n' > "$d/ref"
+    printf 'Diff in a.rs:3:\n-xy\n' > "$d/other"
+    printf 'error: input failed\n' > "$d/error"
+    : > "$d/empty"
+    rustfmt_valid_check 1 "$d/ref" "$d/empty" "$d/ref" || fail "rejected a real diff"
+    if rustfmt_valid_check 1 "$d/empty" "$d/error" "$d/empty"; then fail "accepted missing input"; fi
+    if rustfmt_valid_check 1 "$d/error" "$d/empty" "$d/error"; then fail "accepted a non-diff"; fi
+    if rustfmt_valid_check 1 "$d/ref" "$d/error" "$d/ref"; then fail "accepted stderr"; fi
+    if rustfmt_valid_check 1 "$d/other" "$d/empty" "$d/ref"; then fail "accepted different output"; fi
+    if rustfmt_valid_check 0 "$d/ref" "$d/empty" "$d/ref"; then fail "accepted wrong exit status"; fi
+    printf 'TSA_RUSTFMT_STATS quarter64 13000000 200 5 3000\n' > "$d/good"
+    valid_stats "$d/good" quarter64 || fail "rejected a cache report"
+    if valid_stats "$d/good" quartercap; then fail "accepted wrong policy"; fi
+    if valid_stats "$d/empty" quarter64; then fail "accepted missing counters"; fi
+    printf 'TSA_RUSTFMT_STATS quarter64 0 1000000 1 2048\n' > "$d/miss"
+    if valid_stats "$d/miss" quarter64; then fail "accepted zero hits"; fi
+    printf 'TSA_RUSTFMT_STATS quarter64 12 20 1 2048\n' > "$d/small"
+    if valid_stats "$d/small" quarter64; then fail "accepted startup alone"; fi
+    cat "$d/error" >> "$d/good"
+    if valid_stats "$d/good" quarter64; then fail "accepted extra diagnostics"; fi
+    printf '0.23,0.01,3210\n' > "$d/sample"
+    [ "$(read_sample "$d/sample")" = "0.23,0.01,3210" ] || fail "changed a sample"
+    printf '0.23,0.01,3210\n' >> "$d/sample"
+    if read_sample "$d/sample"; then fail "accepted multiple samples"; fi
+    printf '0.23,0.01,\n' > "$d/sample"
+    if read_sample "$d/sample"; then fail "accepted missing RSS"; fi
+    printf '0.00,0.00,3210\n' > "$d/sample"
+    if read_sample "$d/sample"; then fail "accepted zero CPU"; fi
+    printf '9687.14,msec,task-clock:u,9687142135,100.00,,\n' > "$d/stat"
+    [ "$(task_clock_ms "$d/stat")" = 9687.14 ] || fail "changed a task-clock sample"
+    printf '50,msec,task-clock\n' >> "$d/stat"
+    if task_clock_ms "$d/stat"; then fail "accepted duplicate counters"; fi
+    local invalid
+    for invalid in '' '<not supported>,msec,task-clock:u' '0,msec,task-clock' '123,seconds,task-clock'; do
+        printf '%s\n' "$invalid" > "$d/stat"
+        if task_clock_ms "$d/stat"; then fail "accepted invalid task-clock"; fi
+    done
+    echo "application measurement checks passed"
+}
+
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+if [ "${1:-}" = --self-test ]; then self_test "$scratch"; exit $?; fi
+
+out=${1:?usage: apps/ground-truth-rustfmt NEW_OUTPUT_DIR [ODD_RUNS]}
+runs=${2:-9}
+if ! [[ "$runs" =~ ^[1-9][0-9]*$ ]] || (( runs % 2 == 0 )); then
+    fail "expected an odd run count"
+fi
+[ "$#" -le 2 ] && [ ! -e "$out" ] || fail "expected a new output directory"
+pin=()
+affinity=unenforced
+case $(uname -sm) in
+    "Linux x86_64")
+        policy=quarter64
+        affinity=${PERFORMANCE_CPUS:-$(awk '/^Cpus_allowed_list:/ {split($2,c,/[-,]/); print c[1]}' /proc/self/status)}
+        pin=(taskset -c "$affinity")
+        hash=(sha256sum)
+        ;;
+    "Darwin arm64")
+        policy=quartercap
+        hash=(shasum -a 256)
+        ;;
+    *) fail "no rustfmt recommendation for this host" ;;
+esac
+
+build() { nix build --no-link --print-out-paths "$@"; }
+shipped="$(build --inputs-from . nixpkgs#rustfmt)/bin/rustfmt" || exit 1
+advised="$(build .#rustfmt-advised)/bin/rustfmt" || exit 1
+src=$(build --inputs-from . nixpkgs#rustPlatform.rustLibSrc) || exit 1
+timer="$(build --inputs-from . nixpkgs#time)/bin/time" || exit 1
+[ "$shipped" != "$advised" ] || fail "both paths refer to the shipped build"
+version=$("$shipped" --version) || exit 1
+[ -n "$version" ] && [ "$version" = "$("$advised" --version)" ] || fail "version mismatch"
+
+# The Rust library sources are read-only. Both builds see exactly the same
+# filenames, including the paths emitted by --check and --emit stdout.
+mkdir -p -- "$(dirname "$out")" && mkdir -- "$out" || exit 1
+commit=$(git rev-parse HEAD) || exit 1
+revision=unavailable
+base=unavailable
+if [ "$(git rev-parse --is-shallow-repository)" = false ] && git rev-parse --verify -q yolo >/dev/null; then
+    # Count through the closest first-parent commit on yolo, even for a
+    # detached checkout of a topic commit.
+    while read -r candidate; do
+        if git merge-base --is-ancestor "$candidate" "$commit"; then
+            base=$candidate
+            count=$(git rev-list --count "$base") || exit 1
+            revision="r$count-${commit:0:6}"
+            break
+        fi
+    done < <(git rev-list --first-parent yolo)
+fi
+state=clean
+git diff --quiet HEAD || state=dirty
+{
+    echo "revision: $revision"
+    echo "commit: $commit"
+    echo "base: $base"
+    echo "tracked files: $state"
+    echo "system: $(uname -sm)"
+    echo "affinity: $affinity"
+    echo "version: $version"
+    echo "policy: $policy"
+    echo "runs per build and input: $runs"
+} > "$out/host.txt" || exit 1
+echo "workload,policy,hits,misses,passthrough,peak_idle_bytes,stdout_sha256,diff_sha256" > "$scratch/proof" || exit 1
+echo "workload,build,run,user_s,system_s,max_rss" > "$scratch/samples" || exit 1
+
+digest() { "${hash[@]}" "$1" | awk '{print $1}'; }
+
+# Verify both inputs before starting any timing. Counters are requested
+# only for the extra untimed invocation of the actual --check workload.
+for lib in core alloc; do
+    input="$src/$lib/src/lib.rs"
+    ref="$scratch/$lib.diff"
+    "$shipped" --emit stdout --edition 2024 "$input" > "$scratch/shipped.out" || fail "shipped $lib"
+    "$advised" --emit stdout --edition 2024 "$input" > "$scratch/advised.out" || fail "advised $lib"
+    [ -s "$scratch/shipped.out" ] || fail "empty $lib output"
+    cmp "$scratch/shipped.out" "$scratch/advised.out" || fail "$lib formatted output differs"
+    "$shipped" --check --edition 2024 "$input" > "$ref" 2> "$scratch/stderr"
+    rustfmt_valid_check "$?" "$ref" "$scratch/stderr" "$ref" || fail "unexpected shipped result for $lib"
+    TSA_RUSTFMT_STATS=1 "$advised" --check --edition 2024 "$input" > "$scratch/check" 2> "$scratch/stats"
+    status=$?
+    valid_stats "$scratch/stats" "$policy" || { cat "$scratch/stats" >&2; fail "$lib missing cache evidence"; }
+    rustfmt_matches_diff "$status" "$scratch/check" "$ref" || fail "$lib cache probe disagrees"
+    fields=$(awk '{print $2 "," $3 "," $4 "," $5 "," $6}' "$scratch/stats") || exit 1
+    full=$(digest "$scratch/shipped.out") && diff_hash=$(digest "$ref") || exit 1
+    echo "rustfmt-$lib,$fields,$full,$diff_hash" >> "$scratch/proof" || exit 1
+done
+cat "$scratch/proof"
+
+for lib in core alloc; do
+    input="$src/$lib/src/lib.rs"
+    for ((i=1; i<=runs; i++)); do
+        order=(shipped advised)
+        if (( i % 2 == 0 )); then order=(advised shipped); fi
+        for which in "${order[@]}"; do
+            bin=$shipped
+            if [ "$which" = advised ]; then bin=$advised; fi
+            "${pin[@]}" "$timer" -q -f '%U,%S,%M' -o "$scratch/time" \
+                "$bin" --check --edition 2024 "$input" > "$scratch/check" 2> "$scratch/stderr"
+            rustfmt_valid_check "$?" "$scratch/check" "$scratch/stderr" "$scratch/$lib.diff" ||
+                { cat "$scratch/stderr" >&2; fail "$lib $which run $i failed or produced a different diff"; }
+            sample=$(read_sample "$scratch/time") || fail "invalid CPU or RSS sample"
+            echo "rustfmt-$lib,$which,$i,$sample" >> "$scratch/samples" || exit 1
+        done
+    done
+    echo "$lib passed $runs pairs" >&2
+done
+cat "$scratch/proof" > "$out/verification.csv" &&
+    cat "$scratch/samples" > "$out/ground-truth.csv" || exit 1

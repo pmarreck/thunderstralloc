@@ -11,6 +11,8 @@
 # recording. Recordings are large and are not committed.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+source apps/measurement-checks.bash || exit 1
+export LC_ALL=C
 out=${1:?usage: apps/record OUT_DIR [RUNS]}
 runs=${2:-3}
 [ "$(uname -s)" = Linux ] || { echo "apps/record: recording needs Linux with glibc" >&2; exit 1; }
@@ -40,9 +42,8 @@ workload() {
     case $name in
     ripgrep-nixpkgs) env "$@" "$rg" --no-config -j 12 -c fetchFromGitHub "$nixpkgs" ;;
     ripgrep-zig) env "$@" "$rg" --no-config -j 12 -c 'pub fn \w+\(' "$ziglib" ;;
-    # --check exits 1 when it finds code it would reformat.
-    rustfmt-core) env "$@" "$rustfmt" --check --edition 2024 "$rustsrc/core/src/lib.rs" || [ $? = 1 ] ;;
-    rustfmt-alloc) env "$@" "$rustfmt" --check --edition 2024 "$rustsrc/alloc/src/lib.rs" || [ $? = 1 ] ;;
+    # Preserve the real exit code. Validate the diff outside perf.
+    rustfmt-core|rustfmt-alloc) env "$@" "$rustfmt" --check --edition 2024 "$rustsrc/${name#rustfmt-}/src/lib.rs" ;;
     zig-tests) env "$@" "$zig" test --test-no-exec --global-cache-dir "$c/g" --cache-dir "$c/l" zig/src/root.zig ;;
     zig-objcopy) env "$@" "$zig" build-exe -femit-bin="$c/objcopy" --global-cache-dir "$c/g" --cache-dir "$c/l" "$ziglib/compiler/objcopy.zig" ;;
     *) return 2 ;;
@@ -53,15 +54,28 @@ workloads=(ripgrep-nixpkgs ripgrep-zig rustfmt-core rustfmt-alloc zig-tests zig-
 
 # CPU milliseconds of one run, with "$@" as extra environment.
 measure() {
-    local name=$1
+    local name=$1 output=/dev/null status ref
     shift
+    if [[ "$name" = rustfmt-* ]]; then output="$scratch/check"; fi
     rm -rf -- "${scratch:?}/cache"
-    "$perf" stat -x, -e task-clock -o "$scratch/stat" -- bash -c "$(declare -f workload); $(declare -p rg rustfmt rustsrc zig nixpkgs ziglib scratch); workload $name $*" >/dev/null 2>"$scratch/stderr" || {
+    "$perf" stat -x, -e task-clock -o "$scratch/stat" -- bash -c "$(declare -f workload); $(declare -p rg rustfmt rustsrc zig nixpkgs ziglib scratch); workload $name $*" >"$output" 2>"$scratch/stderr"
+    status=$?
+    if [[ "$name" = rustfmt-* ]]; then
+        ref="$scratch/$name.diff"
+        if [ ! -e "$ref" ]; then cp "$output" "$ref" || return 1; fi
+        rustfmt_valid_check "$status" "$output" "$scratch/stderr" "$ref"
+    else
+        [ "$status" = 0 ]
+    fi || {
         echo "apps/record: $name failed:" >&2
         cat "$scratch/stderr" >&2
         return 1
     }
-    awk -F, '/task-clock/ { print $1 }' "$scratch/stat"
+    task_clock_ms "$scratch/stat" || {
+        echo "apps/record: missing or invalid task-clock for $name" >&2
+        cat "$scratch/stat" >&2
+        return 1
+    }
 }
 
 export TSA_MAX_EVENTS=$((1 << 27)) TSA_MAX_LIVE=$((1 << 22))

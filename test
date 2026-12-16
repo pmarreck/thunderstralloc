@@ -51,6 +51,7 @@ expected=13
 [ "$ran" -ge "$expected" ] || fail "expected at least $expected test executables, ran $ran"
 
 run_suite "advisor" "$luajit" advisor/test.lua
+run_suite "application measurement checks" bash apps/ground-truth-rustfmt --self-test
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.
