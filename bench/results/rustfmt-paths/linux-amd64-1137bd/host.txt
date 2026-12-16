@@ -1,0 +1,10 @@
+revision: r47-1137bd
+commit: 1137bd61463ff17407aba799d4b98943c5be2394
+base: 1137bd61463ff17407aba799d4b98943c5be2394
+tracked files: clean
+system: Linux x86_64
+affinity: 16
+5 rounds, 1 warmup and 2 timed passes per fresh process
+7c10c39a5d57382408687b6b60e5167078ef6f8a63ef61022c22d8eedd508298 rustfmt-core.tsa
+0e9362ffb14843a6be90b78319aea3ea297c4c65efaab1d741a30e59d9be4de1 rustfmt-alloc.tsa
+4de44836b53676a7fcf6b7c94eb2a447554d5fe28c999a25c0aacb573db69081 rustfmt.tsr

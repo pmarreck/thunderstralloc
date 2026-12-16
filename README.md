@@ -70,8 +70,11 @@ macOS. Its first Nix build includes the Rust compiler.
 **Verify a recommendation in the application before switching.** None
 of these three programs saved CPU consistently across inputs. Rustfmt
 used more CPU in all 36 Linux pairs despite millions of cache hits. On
-macOS its peak memory fell slightly without a clear CPU saving. The Zig
-compiler used less peak memory with SmpAllocator on both hosts. See the
+macOS its peak memory fell slightly without a clear CPU saving.
+Replaying the same rustfmt operations through Rust's `ThreadCached`
+eliminated the CPU advantage seen with direct `Cache` calls on the
+input used to choose the policy. The Zig compiler used less peak memory
+with SmpAllocator on both hosts. See the
 [application results](docs/plan_context/applications.md) for measurements
 and the limits of replaying Linux traces on macOS.
 

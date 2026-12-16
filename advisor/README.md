@@ -48,18 +48,23 @@ its own retention is not measured.
 
 A run that used several threads carries a caveat: the replay runs them on
 one thread, so contention inside the native allocator is not reproduced.
-Replay also cannot see kernel time: passes run warm, after a warm-up, so
-page faults and memory mapping are not measured. And replayed ratios
+Thread CPU includes kernel work during the measured passes. After the
+warm-up, replay can miss page faults and memory mapping costs that
+the application pays at startup. Replayed ratios
 depend on the harness: Zig caching policies rate up to 20 to 26% lower in
 program replay than in the fixture benchmark (`bench/harness-agreement`).
 
-Rust policy replay calls a `Cache` directly for each recorded thread.
+Rust recommendations apply to a direct `Cache` per recorded thread.
+The timed path uses `System` as its backing, including for resizes outside
+the cache. The separate capacity counter can count both blocks during a
+resize that copies data.
+
 An application that installs `ThreadCached` as its global allocator also
 pays for thread-local access and reentry checks. In the
-[rustfmt comparison](../docs/plan_context/applications.md#running-rustfmt-with-the-recommended-caches),
-replay predicted a CPU saving on both hosts. Neither rebuilt formatter
-showed a consistent saving. Check CPU, peak memory and output in the
-application before adopting a policy.
+[rustfmt replay](../docs/plan_context/applications.md#comparing-rust-allocation-paths),
+the decision for the same policy changed from `recommend` with direct
+calls to `stay-native` with `ThreadCached` on both hosts. Verify CPU,
+peak memory and output with the path the application actually uses.
 
 ## TSR1 replay programs
 

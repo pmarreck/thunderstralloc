@@ -369,3 +369,91 @@ isolate how much each difference contributed.
 
 A cache hit shows reuse. The whole-program results show why hit counts
 and peak idle bytes alone cannot predict CPU or peak resident memory.
+
+## Comparing Rust allocation paths
+
+**The allocation path changed the recommendation.** On the core trace,
+direct cache calls saved CPU in every round on both hosts. Calling
+`ThreadCached` with the same policy consumed that entire saving.
+[The decision rule](../../advisor/decide.lua) gave `recommend` for
+direct access and `stay-native` for `ThreadCached` when we supplied each
+previously selected policy separately against its paired System control.
+We kept the original CPU inputs (3180 ms on Linux and 1210 ms on macOS)
+and thresholds. This checks those two policies only. The ordinary
+advisor still measures direct calls and now says so in its report.
+
+### Cost per operation
+
+These are median **paired differences** in thread CPU nanoseconds per
+operation. Positive numbers mean more CPU. Each column takes the median
+after subtracting within rounds, so the columns need not add up.
+
+| Host | Policy | Input | Direct minus System | ThreadCached minus direct | ThreadCached minus System |
+|---|---|---|---:|---:|---:|
+| [Linux, CPU 16](../../bench/results/rustfmt-paths/linux-amd64-1137bd/summary.csv) | quarter64 | core | −2.983 | +3.726 | +0.733 |
+| Linux, CPU 16 | quarter64 | alloc | −1.589 | +3.657 | +1.994 |
+| [Linux, CPUs 16 through 27](../../bench/results/rustfmt-paths/linux-amd64-1137bd-12cpus/summary.csv) | quarter64 | core | −2.657 | +3.644 | +0.987 |
+| Linux, CPUs 16 through 27 | quarter64 | alloc | −1.541 | +3.672 | +2.107 |
+| [macOS, unenforced](../../bench/results/rustfmt-paths/macos-arm64-1137bd/summary.csv) | quartercap | core | −2.868 | +3.248 | +0.392 |
+| macOS, unenforced | quartercap | alloc | −3.253 | +3.473 | −0.154 |
+
+Across 28,551,969 operations on core, switching from direct access to
+`ThreadCached` cost 106 ms of CPU per pass on Linux with CPU 16 and
+93 ms on macOS. The previously estimated savings were 48 and 70 ms.
+On the held-out
+alloc trace the Mac's small advantage over System varied in sign. The
+[rebuilt formatter](#running-rustfmt-with-the-recommended-caches) also
+showed no consistent CPU gain there.
+
+### Which part costs CPU?
+
+The [benchmark](../../rust/bench/src/program_paths.rs) measures five
+paths in fresh processes. Each row of `samples.csv` contains both
+timings and the cache counters collected after the last pass.
+
+| Path | What it measures |
+|---|---|
+| `system` | The application's native System allocator through `GlobalAlloc` |
+| `legacy` | The original advisor's direct cache over its counting wrapper with counting off |
+| `direct` | A direct cache over System, now used in timed Rust policy replay |
+| `shared` | A direct cache over the same type of pool and type-erased System backing used by `ThreadCached` |
+| `threadcached` | Explicit `GlobalAlloc` calls on a static `ThreadCached` with one cache for the replay thread |
+
+The old counting wrapper inherited Rust's default `realloc`, which
+allocates, copies and frees when a resize passes through the cache.
+System can resize in place. Replacing the wrapper with System in timed
+replay **increased** the direct path's advantage. On core, the old path
+cost 0.812 ns more per operation than direct on Linux and 0.251 ns more
+on macOS. That comparison includes other differences in the wrapper.
+
+The larger cost remained when the direct cache used the same backing
+as `ThreadCached`. On core, `threadcached` cost 3.141 ns more than
+`shared` on Linux and 3.170 ns more on macOS. That difference includes
+dispatch, thread-local lookup and reentry checks. The comparison
+cannot isolate the cost of thread-local access alone or reproduce the
+formatter's other work and the way its driver links those calls.
+
+### Reproduction at r47-1137bd
+
+Run `bench/rustfmt-paths RECORDINGS_DIR NEW_OUTPUT_DIR` with
+`rustfmt-core.tsa` and `rustfmt-alloc.tsa` from the original Linux
+recording. The runner uses the advisor's converter and rejects incomplete
+or multithreaded traces. Each input ends with 55 releases for blocks
+still live in the recording. Each pass runs core first and then all
+4,050,473 operations on alloc. The timer separates the inputs. Set
+`PERFORMANCE_CPUS=16` or `PERFORMANCE_CPUS=16-27` on Linux. The replay
+uses one thread in both cases. macOS affinity was unenforced.
+
+For each policy, five rounds rotate each path through all five positions.
+Each process runs one warm-up and two timed passes. CPU and operation
+counts cover the timed passes. Cache counters include the warm-up.
+The process uses the allocator explicitly so the harness's own allocations
+stay outside the experiment. A fresh process prevents an earlier pool
+binding from bypassing the thread cache.
+
+All hosts used identical replay bytes. For each policy the four caching
+paths agreed exactly on hits, misses, pass-throughs, blocks returned by
+cache limits and peak idle bytes across all rounds. The
+[Linux samples](../../bench/results/rustfmt-paths/linux-amd64-1137bd/samples.csv)
+and [macOS samples](../../bench/results/rustfmt-paths/macos-arm64-1137bd/samples.csv)
+also include the other host's policy as a control.
