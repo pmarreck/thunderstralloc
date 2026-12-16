@@ -1,0 +1,112 @@
+# Representative applications
+
+Recorded with `apps/record` on x86-64 Linux under the malloc interposer;
+advised with `apps/advise` on each host. Every program and input comes from
+the flake's pinned nixpkgs revision, so a rerun records the same programs on
+the same data.
+
+| Application | Kind | Chosen on | Held out | Current allocator |
+|---|---|---|---|---|
+| ripgrep 16.0.0 | Rust, 12 search threads | `fetchFromGitHub` over the nixpkgs tree (56,029 files) | `pub fn \w+\(` over Zig's library tree (19,516 files) | System (glibc malloc) |
+| rustfmt 1.99.1 | Rust, single-threaded | `--check` of the Rust standard library's `core` | `--check` of `alloc` | System (glibc malloc) |
+| Zig 0.17.1 compiler | Zig, multi-threaded | `zig test --test-no-exec` of this project's library, cold cache | `zig build-exe` of `lib/compiler/objcopy.zig`, cold cache | libc malloc (`c_allocator`) |
+
+Rejected candidates: jaq bundles mimalloc and difftastic links jemalloc, so
+neither allocates through the allocator the advisor would compare against.
+
+## Recordings
+
+| Recording | Events | Allocations | Reallocations | Threads | Cross-thread releases | Live peak |
+|---|---:|---:|---:|---:|---:|---:|
+| ripgrep-nixpkgs | 1,522,152 | 711,280 | 99,985 | 13 | 18,138 | 8.5 MiB |
+| ripgrep-zig | 195,851 | 86,707 | 22,829 | 13 | 5,926 | 3.1 MiB |
+| rustfmt-core | 28,551,914 | 13,412,033 | 1,727,903 | 1 | 0 | 262 MiB |
+| rustfmt-alloc | 4,050,418 | 1,898,246 | 253,981 | 1 | 0 | 96 MiB |
+| zig-tests | 19,189,706 | 9,541,852 | 112,804 | 64 (more shared the last lane) | 58,755 | 215 MiB |
+| zig-objcopy | 19,165,453 | 9,545,526 | 112,259 | 64 (more shared the last lane) | 27,122 | 214 MiB |
+
+No recording lost events, and none had untracked or unknown releases. The
+Zig compiler used more than 64 threads, so later threads shared the last
+lane (flagged).
+
+## What recording cost
+
+Process CPU time (task-clock, all threads), median of three runs:
+
+| Workload | Without | Recorded | Factor |
+|---|---:|---:|---:|
+| ripgrep-nixpkgs | 2,547 ms | 3,481 ms | 1.37 |
+| ripgrep-zig | 541 ms | 884 ms | 1.63 |
+| rustfmt-core | 3,181 ms | 6,181 ms | 1.94 |
+| rustfmt-alloc | 890 ms | 1,440 ms | 1.62 |
+| zig-tests | 5,873 ms | 21,121 ms | 3.60 |
+| zig-objcopy | 5,800 ms | 19,308 ms | 3.33 |
+
+The Zig compiler's cost is the cross-core cache-line traffic measured
+earlier (`analyzer.md`); the young-block table idea in PLAN.md targets it.
+
+## Converter fix found here
+
+The first conversions dropped up to 1% of events as "impossible
+orderings". The cause was the merge, not the recordings: a release by
+another thread could be placed before the owner's own later reallocation
+of the same object, stranding it. A release now waits for every
+reallocation of its object; all six recordings merge with nothing
+dropped (test: "a release from another thread waits for the owner's
+reallocations").
+
+## Advisor results at b8b539
+
+`apps/advise RECORDINGS OUT 5 2`: five rounds of two timed passes; chosen
+on the first input of each pair, validated on the held-out one. Ratios are
+per-operation CPU against the program's current allocator; above 1 is
+cheaper. Reports: `apps/results/{linux-amd64,macos-arm64}-b8b539/`.
+
+| Application | Linux x86-64 | macOS ARM64 (M4 Max) |
+|---|---|---|
+| ripgrep (System) | recommend quartercap: 1.35 chosen, 1.48 held out; 1.9 MiB idle | recommend powcap: 1.81 chosen, 1.66 held out; 1.7 MiB idle |
+| rustfmt (System) | recommend quartercap: 1.12, 1.09; 445 KiB idle | recommend powcap: 1.39, 1.47; 223 KiB idle |
+| Zig compiler (libc malloc) | abstain: last_block's median is 1.17 but one round is 0.86 | recommend pow64: 1.34, 1.34; 15.5 MiB idle. But SmpAllocator alone is 1.90 |
+
+Recording cost in the replay, per operation: Linux 36, 70 and 38 ns
+(2.6, 4.5 and 3.7 times the allocator alone); macOS 13.5, 22.9 and 13.0 ns
+(1.8, 3.3 and 2.3 times).
+
+Linux ran under a load average near 18 from unrelated work; its Zig
+compiler rounds ranged from 0.86 to 1.55, and abstaining was the right
+call (a quieter rerun below puts last_block at 0.84). The Mac's affinity is
+unenforced.
+
+Both Rust applications benefit on both hosts, consistent with the
+synthetic fixtures. The Zig compiler result exposed two problems:
+
+1. **The advisor compared only against the program's own allocator.**
+   On the Mac it recommended pow64 (1.34) while plain SmpAllocator, a
+   one-line change to the program, was 1.90. Advice that misses a better
+   standard allocator is wrong advice.
+2. **Zig's pass-through path costs more than its backing.** The `native`
+   policy forwards every request, yet it ran at 0.89 against libc on Linux
+   where SmpAllocator, its own backing, ran at 1.10.
+
+### Pass-through overhead (Linux, quieter host, 3 rounds of 1 pass)
+
+The same Zig compiler program, replayed with its 64 recorded threads'
+caches and again with every operation on one cache:
+
+| Subject | 64 caches | 1 cache | ns per operation (1 cache) |
+|---|---:|---:|---:|
+| smp | 1.10 | 1.11 | 12.6 |
+| powcap | 1.01 | 1.03 | 13.5 |
+| c | 1.00 | 1.00 | 13.9 |
+| native | 0.89 | 0.89 | 15.6 |
+| last_block | 0.84 | 0.86 | 16.3 |
+
+Interleaving 64 caches on one core is not the cause. The pass-through
+layer itself costs about 3 ns per operation (24%) over SmpAllocator. A
+profile puts the samples in `Cache.alloc`'s prologue and epilogue (it saves
+six registers because the same function holds the cached paths) and in the
+second indirect call. The owner check is a TLS load on Linux, but on macOS
+`Thread.getCurrentId` calls `pthread_threadid_np` on every allocation and
+release, which fits the larger gap there (native 1.26 against SmpAllocator's
+1.90). Rust's caches need no runtime owner check, and Rust's pass-through
+matched System (0.99 for rustfmt).

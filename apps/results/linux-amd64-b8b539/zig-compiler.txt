@@ -1,0 +1,17 @@
+Trace: apps/recordings/linux-amd64/zig-tests.tsa (9541896 allocations, 64 threads, live peak 219737 KiB)
+Replay: zig, 5 rounds of 2 passes, 38399904 operations, held-out run apps/recordings/linux-amd64/zig-objcopy.tsa
+Outcome: abstain
+  last_block is cheaper in the median (1.17) but not in every round (lowest 0.86)
+  caveat: the run used 64 threads; the replay runs them on one, so contention inside the native allocator is not reproduced
+Candidates (native c; ratio above 1 is cheaper; idle budget 54934 KiB):
+  last_block  median 1.17 (rounds 0.86 to 1.55), peak idle 1024 KiB
+  pow64       median 1.08 (rounds 1.02 to 1.78), peak idle 15830 KiB
+  quarter64   median 1.07 (rounds 1.01 to 1.61), peak idle 32969 KiB
+  powcap      median 1.03 (rounds 0.95 to 1.55), peak idle 7052 KiB
+  fib64       median 1.01 (rounds 0.99 to 1.33), peak idle 22924 KiB
+  quartercap  median 1.01 (rounds 0.98 to 1.17), peak idle 9594 KiB
+  pow1        median 1.00 (rounds 0.88 to 1.42), peak idle 2047 KiB
+  hybrid      median 0.99 (rounds 0.95 to 1.72), peak idle 15962 KiB
+  native      median 0.90 (rounds 0.89 to 1.16), peak idle 0 KiB
+Other control smp: median ratio 1.08 against c
+Recording cost on this host: 38.3 ns per operation over native (3.71 times), median of 5 rounds
