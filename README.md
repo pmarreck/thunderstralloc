@@ -1,0 +1,73 @@
+# Thunderstralloc
+
+Bounded, worker-local allocation reuse for Zig and Rust, and an advisor that
+tells you whether your program would benefit from it, from a recording of
+how the program actually allocates.
+
+Status: research code. Nothing here is published as a package yet.
+
+## What is here
+
+- **Allocator** (`zig/src`, `rust/thunderstralloc`): a `Pool` (a backing
+  allocator plus a policy) and worker-local `Cache`s that keep idle blocks
+  in size classes under per-class and per-cache limits. Policies range from
+  pass-through (`native`) to quarter-spaced classes with byte caps. Any
+  cache of a pool may release any block of it. Rust also has `ThreadCached`,
+  a `GlobalAlloc` with one cache per thread. `FibBuddy` is a Fibonacci buddy
+  allocator with real splitting and coalescing, usable as a backing.
+  The contract both implementations honor is `docs/CONTRACT.md`.
+- **Recorder** (`include/thunderstralloc_analysis.h`, `zig/analysis`): a
+  versioned C interface that records allocation events into memory the
+  host supplies, never allocating itself, and exports a trace that holds
+  no addresses and no payload bytes (`docs/TRACE_FORMAT.md`).
+- **Recording adapters**: `thunderstralloc-record` wraps any Rust
+  `GlobalAlloc`; `zig/record` wraps any `std.mem.Allocator`; on Linux,
+  `libthunderstralloc_preload.so` records unmodified programs by
+  interposing malloc. The interposer only observes: every call goes to
+  glibc unchanged.
+- **Advisor** (`advisor/`): replays a recording through every policy and
+  the program's current allocator on this host, chooses on one input,
+  validates on a held-out one, and recommends a policy, stays native or
+  abstains, with CPU ratios, idle-memory cost and what recording costs.
+
+## Build and test
+
+Nix is required.
+
+```sh
+nix build      # everything
+./test         # the complete suite: unit tests, the shared contract in
+               # both languages, the C interface consumers, the advisor
+```
+
+## Record and advise
+
+```sh
+nix build .#abi    # result/lib/libthunderstralloc_preload.so (Linux)
+LD_PRELOAD=$PWD/result/lib/libthunderstralloc_preload.so TSA_RECORD=run.%p.tsa your-program ...
+luajit advisor/advise --lang rust --native system --validate held-out.tsa run.1234.tsa
+```
+
+Or record from inside a Rust program:
+
+```rust
+#[global_allocator]
+static GLOBAL: thunderstralloc_record::Recording<std::alloc::System> =
+    thunderstralloc_record::Recording::new(std::alloc::System);
+```
+
+`apps/record` and `apps/advise` do this for a set of real programs at
+pinned versions. Measurements and their caveats are in
+`docs/plan_context/` and `bench/results/`.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `zig/`, `rust/` | The two implementations, their benchmarks and contract runners |
+| `contract/` | Scenarios both implementations must pass |
+| `include/`, `abi/` | The C interface and its external consumers |
+| `advisor/` | Trace conversion, replay programs and the decision rule |
+| `apps/` | Recording and advising on real applications |
+| `bench/`, `fixtures/` | Measurement scripts, synthetic traces and results |
+| `docs/` | Contract, trace format and working notes |
