@@ -1,0 +1,9 @@
+revision: r40-51a873
+os: Darwin 27.2.0
+arch: arm64
+cpu: Apple M4 Max
+affinity: unenforced
+toolchains: Zig 0.17.1 and Rust 1.99.1 from nixpkgs 78cc855faf4382e44b781c23bf9f456b924ef0e2
+traces: near, fixed, alt in that order, seeds 211, 307, 619 for each
+mode: cpu 1 48 ROUND TRACE..., one worker, 48 timed passes, rounds 0, 1, 2
+order: Zig first in rounds 0 and 2, Rust first in round 1
