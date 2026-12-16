@@ -148,6 +148,9 @@ if result.saving then
     result.saving.program_ns / 1e6, result.saving.ns / 1e6, 100 * result.saving.fraction))
 end
 for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
+if opts.lang == "rust" then
+  print("  caveat: Rust replay measures direct Cache calls. Check ThreadCached separately before installing a global allocator.")
+end
 print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
 for _, c in ipairs(result.candidates) do
   local m = c.memory

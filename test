@@ -101,6 +101,11 @@ for lang in zig rust; do
     report=$(timeout 600 "$luajit" advisor/advise --lang "$lang" --bench "$bench" --rounds 3 --passes 1 "$scratch/uniform-211.tsa") || fail "advise with $lang replay"
     grep -E '^Outcome: (recommend|stay-native|abstain)' <<<"$report" || fail "advise with $lang replay printed no decision"
     grep -q '^Recording cost on this host' <<<"$report" || fail "advise with $lang replay printed no recording cost"
+    if [ "$lang" = rust ]; then
+        grep -q 'direct Cache.*ThreadCached' <<<"$report" || fail "Rust report omitted the allocator path"
+    elif grep -q 'ThreadCached' <<<"$report"; then
+        fail "Zig report included the Rust allocator path"
+    fi
 done
 
 if [ "$failures" -ne 0 ]; then
