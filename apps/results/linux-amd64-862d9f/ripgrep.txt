@@ -1,0 +1,17 @@
+Trace: apps/recordings/linux-amd64/ripgrep-nixpkgs.tsa (711250 allocations, 13 threads, live peak 8479 KiB)
+Replay: rust, 5 rounds of 2 passes, 1718728 operations, held-out run apps/recordings/linux-amd64/ripgrep-zig.tsa
+Outcome: stay-native
+  quartercap is 1.31 times cheaper per operation but would save an estimated 0.3% of the program's CPU (8 of 2547 ms), below the 1% that would justify a change
+  whole program: 2547 ms of CPU in the recorded run; an estimated 8 ms (0.3%) saved, from the replay's per-operation costs
+  caveat: the run used 13 threads; the replay runs them on one, so contention inside the native allocator is not reproduced
+Candidates (native system; ratio above 1 is cheaper; idle budget 2120 KiB):
+  quartercap  median 1.31 (rounds 1.27 to 1.31), peak idle 1956 KiB
+  powcap      median 1.31 (rounds 1.29 to 1.32), peak idle 1741 KiB
+  fib64       median 1.30 (rounds 1.29 to 1.32), peak idle 2734 KiB (over budget)
+  pow64       median 1.30 (rounds 1.26 to 1.30), peak idle 3002 KiB (over budget)
+  quarter64   median 1.28 (rounds 1.27 to 1.30), peak idle 2936 KiB (over budget)
+  hybrid      median 1.16 (rounds 1.14 to 1.17), peak idle 2291 KiB (over budget)
+  native      median 1.03 (rounds 1.02 to 1.05), peak idle 0 KiB
+  last_block  median 1.01 (rounds 0.99 to 1.04), peak idle 208 KiB
+  pow1        median 1.01 (rounds 0.99 to 1.02), peak idle 416 KiB
+Recording cost on this host: 36.3 ns per operation over native (2.56 times), median of 5 rounds

@@ -183,3 +183,40 @@ measured CPU (`--program-cpu-ms`, which apps/advise takes from
 apps/record), the advisor now stays native unless the estimated saving is
 at least 1% of the program's CPU (`--min-saving`), and it reports the
 estimate either way.
+
+## Ground truth: ripgrep with powcap (Linux, 862d9f)
+
+`nix/ground-truth-ripgrep.nix` rebuilds the pinned ripgrep with
+`ThreadCached::new(&System, Policy::POWCAP)` as its global allocator;
+ripgrep's own test suite passes with it. Nine alternating runs each:
+
+| Workload | CPU, System | CPU, powcap | Peak RSS, powcap |
+|---|---:|---:|---:|
+| ripgrep-nixpkgs | 2.49 s | 2.49 s | 1.10 of System's |
+| ripgrep-zig | 0.51 s | 0.52 s | 1.20 |
+
+No CPU change; the caches' idle blocks cost 10 to 20% more peak memory.
+(One run of each shipped build read its files cold, at 6.3 and 1.2 s; the
+medians are unaffected.)
+
+## Advisor results with whole-program estimates (Linux, 862d9f)
+
+Reports: `apps/results/linux-amd64-862d9f/`.
+
+| Application | Outcome | Estimated saving of the program's CPU | Ground truth |
+|---|---|---|---|
+| ripgrep | stay native (quartercap 1.31 times cheaper per operation) | 0.3% (8 of 2547 ms) | CPU unchanged, memory +10 to 20% |
+| rustfmt | recommend quarter64 (1.09 chosen, 1.06 held out) | 1.5% (48 of 3180 ms) | not measured: rustfmt is built from the Rust toolchain's source |
+| Zig compiler | stay native (SmpAllocator 1.10 times cheaper per operation) | 0.4% (25 of 5873 ms) | CPU +2 to 4%, memory −17% |
+
+Where ground truth exists, the advice now agrees with it. The macOS
+reports at ebe317 predate the whole-program rule, and macOS has no
+measured program CPU (apps/record runs on Linux); the Mac became
+unreachable before ripgrep's ground truth could run there.
+
+What this says about the project: on these three programs the
+allocator's per-operation advantage, though real and reproducible, is too
+small a share of the program to move its CPU by a measurable amount, and
+the policy's idle blocks cost memory. Allocation-dominated programs are
+where a policy can pay; the advisor now identifies them by the estimated
+share rather than the per-operation ratio.

@@ -1,0 +1,4 @@
+commit: 862d9f
+system: Linux x86_64
+affinity: taskset CPU 16
+rounds: 5, passes: 2

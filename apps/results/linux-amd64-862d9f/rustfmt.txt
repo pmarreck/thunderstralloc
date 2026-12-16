@@ -1,0 +1,16 @@
+Trace: apps/recordings/linux-amd64/rustfmt-core.tsa (13412033 allocations, 1 threads, live peak 267996 KiB)
+Replay: rust, 5 rounds of 2 passes, 32602442 operations, held-out run apps/recordings/linux-amd64/rustfmt-alloc.tsa
+Outcome: recommend quarter64
+  quarter64: 1.09 times cheaper per operation when chosen, 1.06 on held-out work; an estimated 1.5% of the program's CPU
+  whole program: 3180 ms of CPU in the recorded run; an estimated 48 ms (1.5%) saved, from the replay's per-operation costs
+Candidates (native system; ratio above 1 is cheaper; idle budget 66999 KiB):
+  quarter64   median 1.09 (rounds 1.06 to 1.10), peak idle 5928 KiB
+  powcap      median 1.08 (rounds 1.05 to 1.09), peak idle 223 KiB
+  quartercap  median 1.07 (rounds 0.95 to 1.13), peak idle 445 KiB
+  pow64       median 1.07 (rounds 1.06 to 1.08), peak idle 2047 KiB
+  hybrid      median 1.07 (rounds 1.01 to 1.15), peak idle 1676 KiB
+  fib64       median 1.03 (rounds 0.98 to 1.04), peak idle 4179 KiB
+  pow1        median 1.00 (rounds 0.93 to 1.07), peak idle 32 KiB
+  native      median 0.96 (rounds 0.87 to 1.05), peak idle 0 KiB
+  last_block  median 0.93 (rounds 0.88 to 1.00), peak idle 16 KiB
+Recording cost on this host: 71.0 ns per operation over native (4.43 times), median of 5 rounds
