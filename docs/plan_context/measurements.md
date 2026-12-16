@@ -41,3 +41,29 @@ they show behavior on known patterns, not application gains.
   worker-local binary buddy control (PLAN idea).
 - **Memory agreement.** Zig and Rust memory rows agree exactly on every
   trace and subject, and match the feasibility study where they overlap.
+
+## The single recent block, same class only (re-measured at 11342d8)
+
+The feasibility prototype's "last" reused one released block for any
+request it fit with up to 1.5 times slack, because each test block carried
+its own size. Zig's `Allocator.free` and Rust's `GlobalAlloc::dealloc`
+hand back only the caller's size, so `last_block` here reuses the block
+only within its class (power-of-two classes), where the capacity follows
+from the size. On the fixture traces this costs no hits: near (192 to 256
+bytes) falls in one 256-byte class, so near and fixed hit 100% and alt 0%,
+in both languages, as the prototype's rule would. The gap to the
+prototype's 2.09 to 4.98 times on near is the cost of each hit through a
+real allocator interface, not the hit rate.
+
+Linux, one worker, 48 passes, three seeds by three rounds, median paired
+ratio against the language's control (second to eighth ordered):
+
+| Trace | Zig against SmpAllocator | Rust against System |
+|---|---:|---:|
+| near | 1.34 (1.28-1.36) | 1.05 (1.04-1.06) |
+| fixed | 1.33 (1.31-1.34) | 1.07 (1.01-1.13) |
+| alt | 0.73 (0.73-0.74) | 0.94 (0.94-0.96) |
+
+At 0303c5b the macOS figures for near were Zig 0.83 and Rust 3.64; they
+predate e04e392, which removed a libc thread-id call from every Zig cache
+request on macOS, and need re-measuring there.
