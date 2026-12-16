@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# What a pool with the native policy, which forwards every request, costs
+# over the allocator it forwards to, in each language: replay one recorded
+# trace through the backing allocator alone and through the pass-through
+# pool, alternating, and report CPU per operation.
+#
+# usage: bench/pass-through TRACE.tsa [ROUNDS]
+#
+# CPU is each replay thread's own CPU time. On Linux the replay is pinned to
+# one CPU (PERFORMANCE_CPU, default 16); elsewhere affinity is not enforced.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+trace=${1:?usage: bench/pass-through TRACE.tsa [ROUNDS]}
+rounds=${2:-5}
+zig="$(nix build --no-link --print-out-paths .#zig)/bin/thunderstralloc-bench-zig" || exit 1
+rust="$(nix build --no-link --print-out-paths .#rust)/bin/thunderstralloc-bench" || exit 1
+luajit="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit" || exit 1
+pin=()
+if [ "$(uname -s)" = Linux ] && command -v taskset >/dev/null; then
+    pin=(taskset -c "${PERFORMANCE_CPU:-16}")
+fi
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+# The whole trace is the part to choose on; nothing is held out.
+"$luajit" - "$trace" "$scratch/program.tsr" <<'EOF' || exit 1
+package.path = "advisor/?.lua;" .. package.path
+local tsa1 = require("tsa1")
+local f = assert(io.open(arg[1], "rb"))
+local s = f:read("a")
+f:close()
+local p = tsa1.program(tsa1.merge(assert(tsa1.parse(s))))
+local out = assert(io.open(arg[2], "wb"))
+out:write(tsa1.encode(p, p.n))
+out:close()
+EOF
+
+for round in $(seq 1 "$rounds"); do
+    for pair in "$zig smp" "$zig native" "$rust system" "$rust native"; do
+        set -- $pair
+        BENCH_ONLY=$2 "${pin[@]}" "$1" program 1 "$round" "$scratch/program.tsr" >>"$scratch/rows" || {
+            echo "bench/pass-through: $2 replay failed" >&2
+            exit 1
+        }
+    done
+done
+
+# Rows: lang,trace,subject,round,part,ops,cpu_ns,...
+"$luajit" - "$scratch/rows" <<'EOF'
+local ns = {}
+for line in io.lines(arg[1]) do
+  local lang, subject, round, part, ops, cpu = line:match("^(%w+),[^,]+,([^,]+),(%d+),(%a+),(%d+),(%d+)")
+  if part == "choose" then
+    ns[lang] = ns[lang] or {}
+    ns[lang][subject] = ns[lang][subject] or {}
+    ns[lang][subject][tonumber(round)] = tonumber(cpu) / tonumber(ops)
+  end
+end
+local function median(xs)
+  table.sort(xs)
+  return xs[math.floor((#xs + 1) / 2)]
+end
+for _, lang in ipairs({ "zig", "rust" }) do
+  local backing = lang == "zig" and "smp" or "system"
+  for _, subject in ipairs({ backing, "native" }) do
+    local values, ratios = {}, {}
+    for round, v in pairs(ns[lang][subject]) do
+      values[#values + 1] = v
+      ratios[#ratios + 1] = v / ns[lang][backing][round]
+    end
+    print(("%-4s %-7s %6.1f ns per operation, %.2f times %s (medians of %d rounds)"):format(lang, subject, median(values), median(ratios), backing, #values))
+  end
+end
+EOF

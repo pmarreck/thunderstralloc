@@ -110,3 +110,23 @@ second indirect call. The owner check is a TLS load on Linux, but on macOS
 release, which fits the larger gap there (native 1.26 against SmpAllocator's
 1.90). Rust's caches need no runtime owner check, and Rust's pass-through
 matched System (0.99 for rustfmt).
+
+### Pass-through fix
+
+`bench/pass-through TRACE [ROUNDS]` replays a recording through each
+language's backing allocator alone and through a pool with the native
+policy, alternating; CPU per operation, medians of 5 rounds, on the
+rustfmt-alloc recording (single-threaded):
+
+| Change | Linux Zig | macOS Zig | Linux Rust | macOS Rust |
+|---|---:|---:|---:|---:|
+| before | 1.16 (23.3 against 20.0 ns) | 1.40 (8.9 against 6.3 ns) | 1.06 | 1.07 |
+| class first, owner check skipped where both branches agree | 1.17 | not measured alone | | |
+| and owner identity from a thread-local address | 1.14 (22.4 against 19.6 ns) | 1.15 (7.8 against 6.7 ns) | 1.08 | 1.07 |
+
+On macOS, `Thread.getCurrentId` (a `pthread_threadid_np` call on every
+allocation and release) was most of the gap. What remains on both hosts is
+structural: Zig's `Pool` holds its backing as a type-erased `Allocator`, so
+a pass-through makes two indirect calls, where Rust's generic pool calls its
+backing directly. Mutation check: with every thread reported as the owner,
+"another thread's release bypasses the owner's idle blocks" fails.

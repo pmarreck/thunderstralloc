@@ -15,8 +15,18 @@ const Alignment = std.mem.Alignment;
 const Thread = std.Thread;
 const Pool = pool_mod.Pool;
 
-/// Thread identifiers are nonzero on supported platforms.
-const retired: Thread.Id = 0;
+/// Each thread is identified by the address of its own copy of a
+/// thread-local byte: one address computation, where `Thread.getCurrentId`
+/// is a call into libc on macOS and is paid on every request. An address
+/// is never zero, so `retired` matches no thread. A thread that exits
+/// without `deinit` (outside the contract) leaves its address to be reused
+/// by a later thread, which then acts as the owner; one thread at a time.
+threadlocal var thread_marker: u8 = 0;
+const retired: usize = 0;
+
+inline fn currentThread() usize {
+    return @intFromPtr(&thread_marker);
+}
 
 const Node = struct { next: ?*Node };
 
@@ -44,7 +54,7 @@ pub const Stats = struct {
 
 pub const Cache = struct {
     pool: *const Pool,
-    owner: std.atomic.Value(Thread.Id),
+    owner: std.atomic.Value(usize),
     last: ?[*]u8 = null,
     last_class: u8 = 0,
     heads: [classes.max_classes]?*Node = @splat(null),
@@ -53,7 +63,7 @@ pub const Cache = struct {
 
     /// Create a cache owned by the calling thread.
     pub fn init(pool: *const Pool) Cache {
-        return .{ .pool = pool, .owner = .init(Thread.getCurrentId()) };
+        return .{ .pool = pool, .owner = .init(currentThread()) };
     }
 
     /// Release idle blocks and retire the cache. Call on the owner thread
@@ -103,7 +113,7 @@ pub const Cache = struct {
     }
 
     pub fn isOwner(self: *const Cache) bool {
-        return self.owner.load(.monotonic) == Thread.getCurrentId();
+        return self.owner.load(.monotonic) == currentThread();
     }
 
     fn releaseBlock(self: *Cache, p: [*]u8, class: u8) void {
@@ -170,13 +180,23 @@ pub const Cache = struct {
 
     const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = remap, .free = free };
 
+    // The class decides first: outside the cached range every thread goes
+    // to the backing allocator, so only the owner's counter needs the owner
+    // check. Non-owners get exactly what `Pool.backingAlloc` and
+    // `Pool.backingFree` would do, without computing the class twice.
     fn alloc(ctx: *anyopaque, len: usize, alignment: Alignment, ret_addr: usize) ?[*]u8 {
         const self: *Cache = @ptrCast(@alignCast(ctx));
-        if (!self.isOwner()) return self.pool.backingAlloc(len, alignment, ret_addr);
         const class = self.pool.classOf(len, alignment) orelse {
-            self.stats.passthrough += 1;
+            if (self.isOwner()) self.stats.passthrough += 1;
             return self.pool.backing.rawAlloc(len, alignment, ret_addr);
         };
+        if (!self.isOwner()) return self.pool.backing.rawAlloc(self.pool.classBytes(class), classes.unit_alignment, ret_addr);
+        return self.allocClass(class, ret_addr);
+    }
+
+    /// The owner's cached request: an idle block, or a new one with the
+    /// class's capacity.
+    fn allocClass(self: *Cache, class: u8, ret_addr: usize) ?[*]u8 {
         if (self.take(class)) |p| {
             self.stats.hits += 1;
             return p;
@@ -197,10 +217,9 @@ pub const Cache = struct {
 
     fn free(ctx: *anyopaque, memory: []u8, alignment: Alignment, ret_addr: usize) void {
         const self: *Cache = @ptrCast(@alignCast(ctx));
-        if (!self.isOwner()) return self.pool.backingFree(memory, alignment, ret_addr);
-        const class = self.pool.classOf(memory.len, alignment) orelse {
+        const class = self.pool.classOf(memory.len, alignment) orelse
             return self.pool.backing.rawFree(memory, alignment, ret_addr);
-        };
+        if (!self.isOwner()) return self.pool.backing.rawFree(memory.ptr[0..self.pool.classBytes(class)], classes.unit_alignment, ret_addr);
         self.put(memory.ptr, class);
     }
 };
