@@ -5,17 +5,17 @@ the malloc interposer and replayed them on Linux and ARM64 macOS. The
 flake pins the applications and external inputs. The Zig test workload
 also uses this repository's library source.
 
-**Keep the current allocator for the recorded ripgrep searches.** Neither
-host showed a repeatable whole-program CPU win on both inputs. In the Zig
-compiler, SmpAllocator lowered peak memory on both hosts but cost CPU on
-Linux. Rustfmt is the only remaining positive prediction. Its potential
-CPU savings of 1.5% on Linux and 5.8% on macOS still need an application
-test. The macOS estimate assumes the Linux trace transfers.
+**Keep the shipped allocator for rustfmt and the recorded ripgrep
+searches.** Neither application saved CPU consistently across inputs.
+Rustfmt's predicted savings of 1.5% on Linux and 5.8% on macOS did
+not appear in the [rebuilt formatter](#running-rustfmt-with-the-recommended-caches).
+In the Zig compiler, SmpAllocator lowered peak memory on both hosts
+but cost CPU on Linux.
 
 | Application | Kind | Chosen on | Held out | Current allocator |
 |---|---|---|---|---|
 | ripgrep 16.0.0 | Rust, 12 search threads | `fetchFromGitHub` over the nixpkgs tree (56,029 files) | `pub fn \w+\(` over Zig's library tree (19,516 files) | System (glibc malloc) |
-| rustfmt 1.99.1 | Rust, single-threaded | `--check` of the Rust standard library's `core` | `--check` of `alloc` | System (glibc malloc) |
+| rustfmt 1.10.0 (Rust 1.99.1) | Rust, single-threaded | `--check` of the Rust standard library's `core` | `--check` of `alloc` | System (glibc malloc) |
 | Zig 0.17.1 compiler | Zig, multi-threaded | `zig test --test-no-exec` of this project's library, cold cache | `zig build-exe` of `lib/compiler/objcopy.zig`, cold cache | libc malloc (`c_allocator`) |
 
 Rejected candidates: jaq bundles mimalloc and difftastic links jemalloc, so
@@ -249,7 +249,7 @@ Reports: `apps/results/linux-amd64-862d9f/`.
 | Application | Outcome | Estimated saving of the program's CPU | Ground truth |
 |---|---|---|---|
 | ripgrep | stay native (quartercap 1.31 times cheaper per operation) | 0.3% (8 of 2547 ms) | CPU unchanged, memory +10 to 20% |
-| rustfmt | recommend quarter64 (1.09 chosen, 1.06 held out) | 1.5% (48 of 3180 ms) | not measured: rustfmt is built from the Rust toolchain's source |
+| rustfmt | recommend quarter64 (1.09 chosen, 1.06 held out) | 1.5% (48 of 3180 ms) | CPU +3.0% on core and +4.6% on alloc with one CPU allowed |
 | Zig compiler | stay native (SmpAllocator 1.10 times cheaper per operation) | 0.4% (25 of 5873 ms) | CPU +2 to 4%, memory −17% |
 
 ## Whole-program estimates on ARM64 macOS at r40-51a873
@@ -263,7 +263,7 @@ assumption. The replay also serializes the recorded threads.
 | Application | Replay result | Estimated CPU saving | Application check |
 |---|---|---:|---|
 | [ripgrep](../../apps/results/macos-arm64-51a873/ripgrep.txt) | stay native, powcap ratio 1.69 | 0.2% (11 of 4580 ms) | Both median differences below 1% at 12 threads |
-| [rustfmt](../../apps/results/macos-arm64-51a873/rustfmt.txt) | recommend quartercap, 1.35 chosen and 1.41 held out, 445 KiB peak idle | 5.8% (70 of 1210 ms) | Only the shipped build measured |
+| [rustfmt](../../apps/results/macos-arm64-51a873/rustfmt.txt) | recommend quartercap, 1.35 chosen and 1.41 held out, 445 KiB peak idle | 5.8% (70 of 1210 ms) | Median CPU +2.3% on core and unchanged on alloc |
 | Zig compiler | omit estimate due to backend mismatch | unknown | SmpAllocator lowered peak RSS with little CPU change |
 
 To reproduce, run `apps/ground-truth OUT 9 ripgrep-nixpkgs ripgrep-zig`
@@ -278,9 +278,94 @@ HELD.tsa CHOSEN.tsa` for each pair. Use the shipped median for the chosen
 input only. The [run notes](../../apps/results/macos-arm64-51a873/host.txt)
 identify the traces and CPU inputs.
 
-**Rustfmt remains unverified on both hosts.** The pinned executable
-imports the Rust allocation, zeroed allocation, reallocation and release
-functions from `librustc_driver`. We checked the bindings with
-`LD_DEBUG=bindings` on Linux and `nm -m` on macOS. A rebuilt rustfmt
-needs a check that those calls actually reach the new allocator before
-comparing CPU, peak RSS and formatting output.
+## Running rustfmt with the recommended caches
+
+`apps/ground-truth-rustfmt NEW_OUTPUT_DIR 9` checks the formatter from
+Rust 1.99.1. Both executables report `rustfmt 1.10.0`. The script runs
+`nix build .#rustfmt-advised`, which also builds a Rust compiler on the
+first run. That cost is outside the measurements.
+
+### Which allocations reach the cache?
+
+The pinned formatter imports Rust's allocation, zeroed allocation,
+reallocation and release functions from `librustc_driver`. A Linux probe
+with a global allocator in the executable counted hits, but
+`LD_DEBUG=bindings` showed the driver still bound its own calls locally.
+Mixing two allocators across that boundary could release blocks with the
+wrong allocator.
+
+[The Nix experiment](../../nix/ground-truth-rustfmt.nix) selects
+`ThreadCached` over System in the driver itself and builds the formatter
+against that toolchain. On Linux the executable and driver resolved
+all four functions to the rebuilt driver. On macOS we checked the
+executable's imports and the path to its driver with `nm -m` and `otool`.
+On both hosts, disassembly showed all four functions using the same
+`ThreadCached` instance. Each rebuild passed 243 upstream tests. Eight
+upstream tests were marked ignored.
+
+Before timing, the script compares all formatted files with
+`--emit stdout`. It also requires `--check --edition 2024` to return 1
+with the same nonempty formatting diff on each invocation. A missing
+file can also return 1. The recorder now checks the diff and rejects
+missing or invalid task-clock readings.
+
+Only an extra untimed `--check` asks for the formatter thread's cache
+counters. The verification files include those counters and SHA-256
+hashes of both outputs. The comparisons within each host used the exact
+bytes. Across hosts the shipped output hashes agreed after removing
+the differing Nix source prefixes and terminal color escapes. Linux used
+`TERM=xterm-256color` and macOS used `TERM=dumb`.
+
+| Host | Policy | Cache hits on core | Cache hits on alloc | Peak idle bytes on core |
+|---|---|---:|---:|---:|
+| [Linux](../../apps/results/ground-truth-rustfmt-linux-amd64-fc6db9/verification.csv) | quarter64 | 9,757,208 | 1,573,713 | 6,070,784 |
+| [macOS](../../apps/results/ground-truth-rustfmt-macos-arm64-fc6db9/verification.csv) | quartercap | 9,658,427 | 1,554,012 | 456,000 |
+
+### Whole-program results at r44-fc6db9
+
+The table gives medians of nine runs per build and input. Each pair
+reversed the previous pair's order. CPU is the sum of GNU time's user
+and system readings for each run. Percentages compare medians against
+the shipped build on the same host. Positive values mean higher cost.
+
+| Host and allowed CPU IDs | Input | Shipped CPU | Cached CPU | CPU change | Peak RSS change |
+|---|---|---:|---:|---:|---:|
+| [Linux, 16](../../apps/results/ground-truth-rustfmt-linux-amd64-fc6db9/ground-truth.csv) | core | 3.35 s | 3.45 s | +3.0% | +8.4% |
+| Linux, 16 | alloc | 0.87 s | 0.91 s | +4.6% | +1.6% |
+| [Linux, 16 through 27](../../apps/results/ground-truth-rustfmt-linux-amd64-fc6db9-12cpus/ground-truth.csv) | core | 3.24 s | 3.39 s | +4.6% | +8.6% |
+| Linux, 16 through 27 | alloc | 0.87 s | 0.90 s | +3.4% | +2.4% |
+| [macOS, unenforced](../../apps/results/ground-truth-rustfmt-macos-arm64-fc6db9/ground-truth.csv) | core | 1.28 s | 1.31 s | +2.3% | −2.4% |
+| macOS, unenforced | alloc | 0.31 s | 0.31 s | 0% | −0.5% |
+
+On Linux, quarter64 cost more CPU in every pair, both with
+`PERFORMANCE_CPUS=16` and with `PERFORMANCE_CPUS=16-27`. Rustfmt
+remained single-threaded. The machine also ran unrelated work.
+On CPU 16 median system time rose from 0.45 to 0.52 s on core and
+0.24 to 0.27 s on alloc. User time also rose.
+
+[Five separate pairs per input](../../apps/results/ground-truth-rustfmt-linux-amd64-fc6db9/perf.csv) on CPU 16 used
+`perf stat -x, -e instructions:u,minor-faults,major-faults` around the
+same commands with the same order reversal and diff checks. The cached
+build retired 6.8% more user instructions on core and 3.8% more on
+alloc by median. Minor faults rose from 126,711 to 140,862 on core
+and from 98,552 to 99,196 on alloc. No run had a major fault.
+
+On macOS, quartercap used less CPU in one pair on each input. It tied
+in three pairs on core and four on alloc at the timer's 0.01 s precision
+per reading. Peak RSS fell in every pair.
+The 5.8% estimate for core assumed that the Linux trace
+transferred. This test measured the Mac application directly.
+
+### What replay missed
+
+The advisor estimated savings on core only. It used alloc to check
+whether the selected policy also reduced CPU per operation there.
+[The Rust replay](../../rust/bench/src/main.rs) gives each recorded
+thread a direct `Cache`. The installed [global allocator](../../rust/thunderstralloc/src/global.rs)
+looks up thread-local state, guards against reentry and calls a
+type-erased backing allocator on a miss. Warm replay also omits process
+startup and may incur different page faults. The measurements do not
+isolate how much each difference contributed.
+
+A cache hit shows reuse. The whole-program results show why hit counts
+and peak idle bytes alone cannot predict CPU or peak resident memory.

@@ -1,8 +1,8 @@
 # Thunderstralloc
 
-Bounded, worker-local allocation reuse for Zig and Rust, and an advisor that
-tells you whether your program would benefit from it, from a recording of
-how the program actually allocates.
+Bounded, worker-local allocation reuse for Zig and Rust. The advisor
+estimates the CPU and memory tradeoffs from a recording of how your
+program allocates.
 
 Status: research code. Nothing here is published as a package yet.
 
@@ -61,13 +61,18 @@ static GLOBAL: thunderstralloc_record::Recording<std::alloc::System> =
 without recording; with it, the advisor stays native unless the estimated
 saving is at least 1% of the program.
 
-`apps/record` and `apps/advise` do this for a set of real programs at
-pinned versions, and `apps/ground-truth` checks the advice against the
-programs rebuilt with the advised allocator. On Linux and macOS, neither
-ripgrep nor the Zig compiler showed a consistent CPU saving across inputs.
-The compiler used less peak memory with SmpAllocator. Rustfmt's predicted
-CPU savings still need a rebuilt application to verify them. See the
-[application results](docs/plan_context/applications.md) for the measurements
+`apps/record` and `apps/advise` run this experiment on pinned applications.
+`apps/ground-truth` compares rebuilt versions of ripgrep and the Zig
+compiler with the shipped binaries. To check rustfmt, run
+`apps/ground-truth-rustfmt NEW_OUTPUT_DIR 9` on x86-64 Linux or ARM64
+macOS. Its first Nix build includes the Rust compiler.
+
+**Verify a recommendation in the application before switching.** None
+of these three programs saved CPU consistently across inputs. Rustfmt
+used more CPU in all 36 Linux pairs despite millions of cache hits. On
+macOS its peak memory fell slightly without a clear CPU saving. The Zig
+compiler used less peak memory with SmpAllocator on both hosts. See the
+[application results](docs/plan_context/applications.md) for measurements
 and the limits of replaying Linux traces on macOS.
 
 ## Layout

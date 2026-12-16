@@ -1,0 +1,9 @@
+revision: r44-fc6db9
+commit: fc6db94a9a75e068e1b7e876abe443093f5dc933
+base: fc6db94a9a75e068e1b7e876abe443093f5dc933
+tracked files: clean
+system: Darwin arm64
+affinity: unenforced
+version: rustfmt 1.10.0
+policy: quartercap
+runs per build and input: 9

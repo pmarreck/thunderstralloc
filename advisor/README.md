@@ -53,6 +53,14 @@ page faults and memory mapping are not measured. And replayed ratios
 depend on the harness: Zig caching policies rate up to 20 to 26% lower in
 program replay than in the fixture benchmark (`bench/harness-agreement`).
 
+Rust policy replay calls a `Cache` directly for each recorded thread.
+An application that installs `ThreadCached` as its global allocator also
+pays for thread-local access and reentry checks. In the
+[rustfmt comparison](../docs/plan_context/applications.md#running-rustfmt-with-the-recommended-caches),
+replay predicted a CPU saving on both hosts. Neither rebuilt formatter
+showed a consistent saving. Check CPU, peak memory and output in the
+application before adopting a policy.
+
 ## TSR1 replay programs
 
 All integers little-endian.
