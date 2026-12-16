@@ -7,7 +7,7 @@ let
   zig = pkgs.stdenvNoCC.mkDerivation {
     pname = "thunderstralloc-zig";
     inherit version;
-    src = source [ ../zig ];
+    src = source [ ../zig ../include ];
     nativeBuildInputs = [ pkgs.zig_0_17 ];
     dontConfigure = true;
     dontInstall = true;
@@ -18,6 +18,8 @@ let
       zig_jobs=()
       if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
       cd zig
+      # The C header and the Zig structs behind it must agree field by field.
+      bash analysis/check-layout ../include/thunderstralloc_analysis.h analysis/recorder.zig
       zig build "''${zig_jobs[@]}" install --prefix "$out"
       runHook postBuild
     '';
@@ -55,7 +57,31 @@ let
     '';
   };
 
-  all = pkgs.symlinkJoin { name = "thunderstralloc-${version}"; paths = [ zig rust ]; };
+  # External consumers of the C ABI. Their sources are only abi/; the header
+  # and library come from the Zig package, as an application would get them.
+  abi = pkgs.stdenv.mkDerivation {
+    pname = "thunderstralloc-abi";
+    inherit version;
+    src = source [ ../abi ];
+    dontConfigure = true;
+    buildPhase = ''
+      runHook preBuild
+      cd abi
+      lib=${zig}/lib/libthunderstralloc_analysis.a
+      # Every declared function must be exported and called here.
+      bash check-inventory ${zig}/include/thunderstralloc_analysis.h "$lib" analysis_consumer.c
+      $CC -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I${zig}/include \
+        analysis_consumer.c "$lib" -lpthread -o c-abi-analysis
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 c-abi-analysis "$out/libexec/thunderstralloc/c-abi-analysis"
+      runHook postInstall
+    '';
+  };
+
+  all = pkgs.symlinkJoin { name = "thunderstralloc-${version}"; paths = [ zig rust abi ]; };
 
   runTests = name: drv: pkgs.runCommand "thunderstralloc-check-${name}" { } ''
     for t in ${drv}/libexec/thunderstralloc/*; do
@@ -72,8 +98,9 @@ let
     touch "$out"
   '';
 in {
-  inherit zig rust all;
+  inherit zig rust abi all;
   checks = {
+    c-abi = runTests "c-abi" abi;
     zig-unit = runTests "zig-unit" zig;
     rust-unit = runTests "rust-unit" rust;
     zig-contract = runContract "zig-contract" "${zig}/bin/thunderstralloc-contract-zig";

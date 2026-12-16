@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Check that the C header's structs list the same fields, in the same order
+# and with the same types, as the Zig structs that implement them.
+#
+# usage: check-layout HEADER RECORDER_ZIG
+set -uo pipefail
+header=$1 zig=$2
+status=0
+
+# C: "    uint64_t lifetimes[N];" -> "u64[] lifetimes"
+c_fields() {
+    # Keep only the block that closes with "} NAME;".
+    awk -v name="$1" '/^typedef struct \{/ { buf = ""; inside = 1; next }
+        inside && $0 ~ "^} " name ";" { printf "%s", buf; exit }
+        inside { buf = buf $0 "\n" }' "$header" |
+        sed -nE 's/^[[:space:]]+uint([0-9]+)_t[[:space:]]+([a-z_]+)(\[[^]]*\])?;.*/u\1\3 \2/p' |
+        sed -E 's/\[[^]]*\]/[]/'
+}
+
+# Zig: "    lifetimes: [n]u64 = ...," -> "u64[] lifetimes"
+zig_fields() {
+    sed -n "/^pub const $1 = extern struct {/,/^};/p" "$zig" |
+        sed -nE 's/^[[:space:]]+([a-z_]+):[[:space:]]*(\[[^]]*\])?(u[0-9]+).*/\3\2 \1/p' |
+        sed -E 's/\[[^]]*\]/[]/'
+}
+
+compare() {
+    local c=$1 z=$2 a b
+    a=$(c_fields "$c")
+    b=$(zig_fields "$z")
+    if [ -z "$a" ] || [ -z "$b" ]; then
+        echo "check-layout: could not read $c or $z" >&2
+        status=1
+    elif [ "$a" != "$b" ]; then
+        echo "check-layout: $c differs from $z" >&2
+        diff <(echo "$a") <(echo "$b") >&2
+        status=1
+    fi
+}
+
+compare tsa_config Config
+compare tsa_summary Summary
+exit "$status"

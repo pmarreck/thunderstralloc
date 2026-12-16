@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Check that the functions a header declares are exactly the functions a
+# static library exports, and that the consumers call every one of them.
+#
+# usage: check-inventory HEADER LIBRARY CONSUMER.c...
+set -uo pipefail
+header=$1 lib=$2
+shift 2
+status=0
+
+declared=$(grep -oE '^[a-z_0-9]+ \*?tsa_[a-z_]+\(' "$header" | grep -oE 'tsa_[a-z_]+' | sort -u)
+exported=$(nm -g "$lib" | awk '$2 == "T" { sub(/^_/, "", $3); print $3 }' | sort -u)
+if [ -z "$declared" ]; then
+    echo "check-inventory: no declarations found in $header" >&2
+    exit 1
+fi
+if [ "$declared" != "$exported" ]; then
+    echo "check-inventory: header declarations (<) and library exports (>) differ" >&2
+    diff <(echo "$declared") <(echo "$exported") >&2
+    status=1
+fi
+while read -r f; do
+    grep -q "$f(" "$@" || { echo "check-inventory: no consumer calls $f" >&2; status=1; }
+done <<<"$declared"
+exit "$status"

@@ -13,7 +13,7 @@
       packages = forAll (pkgs:
         let p = build pkgs;
         in {
-          inherit (p) zig rust;
+          inherit (p) zig rust abi;
           default = p.all;
         });
 

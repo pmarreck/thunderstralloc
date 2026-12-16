@@ -61,3 +61,36 @@ about applications. Validation needs real programs: pinned upstream
 applications built through Nix with the recording adapter installed, run on
 real inputs, with a separate held-out input. Candidate choices and their
 costs are listed in PLAN.md.
+
+## Recorder evidence
+
+Implementation: `zig/analysis/recorder.zig` behind `zig/analysis/abi.zig`;
+interface `include/thunderstralloc_analysis.h`; trace format
+`docs/TRACE_FORMAT.md`.
+
+- Zig tests (`zig/analysis/recorder_test.zig`) call only the exported C
+  functions: configuration and memory validation, every counter on a
+  hand-computed scenario, an export that contains neither half of any
+  address in either byte order (one block released, one live), full-log
+  and full-table flags, 20,000 steps of table churn without a lost block,
+  eight threads with exact counts, and null recorders.
+- Mutants, each in a scratch copy, each caught by the intended test:
+  deletion without backward shift (churn), transfers never counted
+  (counters), the address logged in place of the object number (export),
+  a full log not flagged (flags), lifetimes from the wrong origin
+  (counters), and exclusion dropped under contention (concurrency, 3 of 3
+  runs).
+- The C consumer (`abi/analysis_consumer.c`) is a separate Nix package
+  built from `abi/` only, against the header and static library the Zig
+  package installs. Its first build found a real defect: the library was
+  not position-independent, so default PIE executables could not link it.
+- `abi/check-inventory` requires the header's declarations to equal the
+  library's exports and every one to be called by a consumer. Controls: a
+  header with an extra declaration and a consumer missing a call both
+  fail.
+- `zig/analysis/check-layout` requires the header's structs to match the
+  Zig structs field by field (name, order, width). It runs in the Zig
+  package build. Controls: two swapped fields, a widened field and a
+  dropped field all fail. It exists because the consumer's scenario gives
+  some fields equal values, so a swap of those would pass the consumer.
+- The library's only undefined symbols are `memcpy` and `memset`.
