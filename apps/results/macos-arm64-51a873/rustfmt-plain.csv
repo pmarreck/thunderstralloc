@@ -1,0 +1,11 @@
+workload,build,run,user_s,system_s,max_rss
+rustfmt-core,shipped,1,1.13,0.07,556096
+rustfmt-core,shipped,2,1.14,0.07,560176
+rustfmt-core,shipped,3,1.14,0.07,557888
+rustfmt-core,shipped,4,1.13,0.07,556464
+rustfmt-core,shipped,5,1.17,0.07,557584
+rustfmt-alloc,shipped,1,0.27,0.03,343184
+rustfmt-alloc,shipped,2,0.27,0.03,342208
+rustfmt-alloc,shipped,3,0.26,0.02,340304
+rustfmt-alloc,shipped,4,0.26,0.02,340192
+rustfmt-alloc,shipped,5,0.26,0.03,340400

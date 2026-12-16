@@ -63,10 +63,12 @@ saving is at least 1% of the program.
 
 `apps/record` and `apps/advise` do this for a set of real programs at
 pinned versions, and `apps/ground-truth` checks the advice against the
-programs rebuilt with the advised allocator. So far, on ripgrep and the
-Zig compiler, faster allocation did not reduce whole-program CPU, and the
-advisor now says so. Measurements and their caveats are in
-`docs/plan_context/applications.md` and `bench/results/`.
+programs rebuilt with the advised allocator. On Linux and macOS, neither
+ripgrep nor the Zig compiler showed a consistent CPU saving across inputs.
+The compiler used less peak memory with SmpAllocator. Rustfmt's predicted
+CPU savings still need a rebuilt application to verify them. See the
+[application results](docs/plan_context/applications.md) for the measurements
+and the limits of replaying Linux traces on macOS.
 
 ## Layout
 

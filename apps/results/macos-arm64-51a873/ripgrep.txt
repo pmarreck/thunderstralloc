@@ -1,0 +1,19 @@
+# Conditional estimate: Linux allocation trace, macOS replay and uninstrumented macOS CPU.
+# This assumes the Linux trace represents operations on macOS.
+Trace: apps/recordings/linux-amd64/ripgrep-nixpkgs.tsa (711250 allocations, 13 threads, live peak 8479 KiB)
+Replay: rust, 5 rounds of 2 passes, 1718728 operations, held-out run apps/recordings/linux-amd64/ripgrep-zig.tsa
+Outcome: stay-native
+  powcap is 1.69 times cheaper per operation but would save an estimated 0.2% of the program's CPU (11 of 4580 ms), below the 1% that would justify a change
+  whole program: 4580 ms of CPU in the recorded run; an estimated 11 ms (0.2%) saved, from the replay's per-operation costs
+  caveat: the run used 13 threads; the replay runs them on one, so contention inside the native allocator is not reproduced
+Candidates (native system; ratio above 1 is cheaper; idle budget 2120 KiB):
+  quarter64   median 1.71 (rounds 1.62 to 1.73), peak idle 2936 KiB (over budget)
+  pow64       median 1.71 (rounds 1.65 to 1.75), peak idle 3002 KiB (over budget)
+  fib64       median 1.70 (rounds 1.64 to 1.76), peak idle 2734 KiB (over budget)
+  powcap      median 1.69 (rounds 1.65 to 1.73), peak idle 1741 KiB
+  quartercap  median 1.68 (rounds 1.67 to 1.71), peak idle 1956 KiB
+  hybrid      median 1.52 (rounds 1.51 to 1.58), peak idle 2291 KiB (over budget)
+  pow1        median 1.10 (rounds 1.08 to 1.12), peak idle 416 KiB
+  last_block  median 1.02 (rounds 0.95 to 1.04), peak idle 208 KiB
+  native      median 0.99 (rounds 0.91 to 1.00), peak idle 0 KiB
+Recording cost on this host: 13.7 ns per operation over native (1.83 times), median of 5 rounds

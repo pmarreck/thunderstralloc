@@ -39,9 +39,11 @@ its own retention is not measured.
 - Given the CPU the program spent in the recorded run
   (`--program-cpu-ms`), stay native unless the per-operation saving over
   every operation of the run comes to at least 1% of it (`--min-saving`).
-  On ripgrep and the Zig compiler, wins of 1.1 to 1.9 times per operation
-  came to under 0.5% of the program, and rebuilt programs confirmed no CPU
-  gain (`docs/plan_context/applications.md`).
+  On Linux the estimated savings were 0.3% for ripgrep and 0.4% for the
+  Zig compiler. Rebuilt programs showed no consistent CPU gain. Use CPU
+  measurements from the replay host and check that the recording represents
+  its workload. For example, Zig used different backends on Linux and macOS
+  in the [application tests](../docs/plan_context/applications.md).
 - Otherwise recommend it, with both ratios and the estimated share.
 
 A run that used several threads carries a caveat: the replay runs them on

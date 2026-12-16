@@ -1,0 +1,16 @@
+revision: r40-51a873
+system: Darwin 27.2.0 arm64, Apple M4 Max
+affinity: unenforced
+nixpkgs: 78cc855faf4382e44b781c23bf9f456b924ef0e2
+replay: Rust, System baseline, 5 rounds of 2 timed passes on macOS
+recordings: Linux x86-64, chosen on nixpkgs and core, validated on zig and alloc
+program CPU: median shipped user + system on macOS, tracing disabled
+ripgrep-nixpkgs: 4580 ms, 12 search threads, 9 runs in ../ground-truth-macos-arm64-51a873/ground-truth.csv
+rustfmt-core: 1210 ms, 5 runs in rustfmt-plain.csv
+Zig compiler: different default code generation backends, no whole-program projection
+
+SHA-256 of the Linux recordings
+18a98e394ad6d2eaa1bfac2127ebb73a2e218dc9676ef7f3f8def171d3dfb4fd  ripgrep-nixpkgs.tsa
+061c7e5aeab8d120e5032817dfb67ead9bf5f8698ba0de5005a632dfb1be5e8e  ripgrep-zig.tsa
+7c10c39a5d57382408687b6b60e5167078ef6f8a63ef61022c22d8eedd508298  rustfmt-core.tsa
+0e9362ffb14843a6be90b78319aea3ea297c4c65efaab1d741a30e59d9be4de1  rustfmt-alloc.tsa

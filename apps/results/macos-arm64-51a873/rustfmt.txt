@@ -1,0 +1,18 @@
+# Conditional estimate: Linux allocation trace, macOS replay and uninstrumented macOS CPU.
+# This assumes the Linux trace represents operations on macOS.
+Trace: apps/recordings/linux-amd64/rustfmt-core.tsa (13412033 allocations, 1 threads, live peak 267996 KiB)
+Replay: rust, 5 rounds of 2 passes, 32602442 operations, held-out run apps/recordings/linux-amd64/rustfmt-alloc.tsa
+Outcome: recommend quartercap
+  quartercap: 1.35 times cheaper per operation when chosen, 1.41 on held-out work; an estimated 5.8% of the program's CPU
+  whole program: 1210 ms of CPU in the recorded run; an estimated 70 ms (5.8%) saved, from the replay's per-operation costs
+Candidates (native system; ratio above 1 is cheaper; idle budget 66999 KiB):
+  quartercap  median 1.35 (rounds 1.32 to 1.35), peak idle 445 KiB
+  pow64       median 1.34 (rounds 1.31 to 1.37), peak idle 2047 KiB
+  powcap      median 1.33 (rounds 1.33 to 1.37), peak idle 223 KiB
+  quarter64   median 1.33 (rounds 1.31 to 1.35), peak idle 5928 KiB
+  fib64       median 1.33 (rounds 1.31 to 1.35), peak idle 4179 KiB
+  hybrid      median 1.28 (rounds 1.26 to 1.29), peak idle 1676 KiB
+  pow1        median 1.08 (rounds 1.05 to 1.09), peak idle 32 KiB
+  native      median 0.91 (rounds 0.89 to 0.92), peak idle 0 KiB
+  last_block  median 0.91 (rounds 0.87 to 0.94), peak idle 16 KiB
+Recording cost on this host: 24.3 ns per operation over native (3.53 times), median of 5 rounds

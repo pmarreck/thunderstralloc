@@ -1,0 +1,22 @@
+# commit 51a873, Darwin arm64
+workload,build,run,user_s,system_s,max_rss
+zig-tests,shipped,1,2.71,0.24,422320
+zig-tests,advised,1,2.66,0.29,395568
+zig-tests,advised,2,2.69,0.24,398640
+zig-tests,shipped,2,2.67,0.21,418704
+zig-tests,shipped,3,2.67,0.20,425232
+zig-tests,advised,3,2.66,0.23,419440
+zig-tests,advised,4,2.65,0.22,401872
+zig-tests,shipped,4,2.69,0.21,421680
+zig-tests,shipped,5,2.68,0.21,424656
+zig-tests,advised,5,2.66,0.22,380048
+zig-objcopy,shipped,1,2.68,0.21,424064
+zig-objcopy,advised,1,2.67,0.22,401760
+zig-objcopy,advised,2,2.66,0.22,388080
+zig-objcopy,shipped,2,2.71,0.20,427312
+zig-objcopy,shipped,3,2.73,0.20,424080
+zig-objcopy,advised,3,2.67,0.21,392192
+zig-objcopy,advised,4,2.67,0.22,387120
+zig-objcopy,shipped,4,2.70,0.20,422320
+zig-objcopy,shipped,5,2.69,0.19,423360
+zig-objcopy,advised,5,2.68,0.20,383360

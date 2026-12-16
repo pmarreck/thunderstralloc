@@ -1,9 +1,16 @@
 # Representative applications
 
-Recorded with `apps/record` on x86-64 Linux under the malloc interposer;
-advised with `apps/advise` on each host. Every program and input comes from
-the flake's pinned nixpkgs revision, so a rerun records the same programs on
-the same data.
+We recorded all six workloads with `apps/record` on x86-64 Linux under
+the malloc interposer and replayed them on Linux and ARM64 macOS. The
+flake pins the applications and external inputs. The Zig test workload
+also uses this repository's library source.
+
+**Keep the current allocator for the recorded ripgrep searches.** Neither
+host showed a repeatable whole-program CPU win on both inputs. In the Zig
+compiler, SmpAllocator lowered peak memory on both hosts but cost CPU on
+Linux. Rustfmt is the only remaining positive prediction. Its potential
+CPU savings of 1.5% on Linux and 5.8% on macOS still need an application
+test. The macOS estimate assumes the Linux trace transfers.
 
 | Application | Kind | Chosen on | Held out | Current allocator |
 |---|---|---|---|---|
@@ -18,16 +25,19 @@ neither allocates through the allocator the advisor would compare against.
 
 | Recording | Events | Allocations | Reallocations | Threads | Cross-thread releases | Live peak |
 |---|---:|---:|---:|---:|---:|---:|
-| ripgrep-nixpkgs | 1,522,152 | 711,280 | 99,985 | 13 | 18,138 | 8.5 MiB |
-| ripgrep-zig | 195,851 | 86,707 | 22,829 | 13 | 5,926 | 3.1 MiB |
+| ripgrep-nixpkgs | 1,522,098 | 711,250 | 99,985 | 13 | 17,687 | 8.3 MiB |
+| ripgrep-zig | 195,850 | 86,707 | 22,829 | 13 | 5,926 | 3.1 MiB |
 | rustfmt-core | 28,551,914 | 13,412,033 | 1,727,903 | 1 | 0 | 262 MiB |
 | rustfmt-alloc | 4,050,418 | 1,898,246 | 253,981 | 1 | 0 | 96 MiB |
-| zig-tests | 19,189,706 | 9,541,852 | 112,804 | 64 (more shared the last lane) | 58,755 | 215 MiB |
-| zig-objcopy | 19,165,453 | 9,545,526 | 112,259 | 64 (more shared the last lane) | 27,122 | 214 MiB |
+| zig-tests | 19,190,800 | 9,541,896 | 112,801 | 64 (more shared the last lane) | 59,889 | 215 MiB |
+| zig-objcopy | 19,164,601 | 9,545,526 | 112,259 | 64 (more shared the last lane) | 27,122 | 214 MiB |
 
 No recording lost events, and none had untracked or unknown releases. The
 Zig compiler used more than 64 threads, so later threads shared the last
-lane (flagged).
+lane (flagged). The counts above come from the TSA1 files used for
+replay. Counting events by operation confirmed the totals in all six
+headers. None contained phase markers. An analysis of bulk release at
+actual scope boundaries would need a new recording with markers.
 
 ## What recording cost
 
@@ -77,8 +87,8 @@ compiler rounds ranged from 0.86 to 1.55, and abstaining was the right
 call (a quieter rerun below puts last_block at 0.84). The Mac's affinity is
 unenforced.
 
-Both Rust applications benefit on both hosts, consistent with the
-synthetic fixtures. The Zig compiler result exposed two problems:
+Both Rust applications used less CPU per operation in replay, consistent
+with the synthetic fixtures. The Zig compiler result exposed two problems:
 
 1. **The advisor compared only against the program's own allocator.**
    On the Mac it recommended pow64 (1.34) while plain SmpAllocator, a
@@ -143,9 +153,9 @@ reports are the same runs before the marker change).
 | rustfmt (System) | recommend quartercap: 1.10, 1.09; 445 KiB idle | recommend powcap: 1.37, 1.43; 223 KiB idle |
 | Zig compiler (libc malloc) | switch to SmpAllocator: 1.11, 1.10 | switch to SmpAllocator: 1.86, 1.85 |
 
-powcap and quartercap trade places between runs and hosts; they are within
-noise of each other on both Rust applications, and either is a sound
-choice. For the Zig compiler the best policy trails SmpAllocator (Linux
+powcap and quartercap trade places between runs and hosts. Replay alone
+does little to distinguish them on either Rust application. For the Zig
+compiler the best policy trails SmpAllocator (Linux
 1.04 against 1.11; macOS 1.57 against 1.86), a margin inside the replay's
 harness sensitivity for Zig caches (up to 20% on Linux, 26% on macOS;
 `bench/results/harness-agreement/`). apps/ground-truth checks the
@@ -162,18 +172,33 @@ each; CPU is user plus system time of the whole process tree.
 |---|---|---:|---:|---:|
 | Linux | zig-tests | 5.65 s | 5.86 s | 0.84 of libc's |
 | Linux | zig-objcopy | 5.69 s | 5.81 s | 0.83 |
-| macOS | zig-tests | 2.95 s | 2.94 s | 0.94 |
-| macOS | zig-objcopy | 2.93 s | 2.92 s | 0.94 |
+| macOS | zig-tests | 2.89 s | 2.89 s | 0.94 |
+| macOS | zig-objcopy | 2.90 s | 2.88 s | 0.92 |
 
-The advice to switch, 1.11 (Linux) and 1.86 (macOS) times cheaper per
-allocator operation, did not become a CPU saving: on Linux the program
-spent 2 to 4% more, all of it in the kernel (system time 0.93 to 1.34 s
-against 0.67 to 0.97 s), which the replay cannot see because it measures
-warm passes after a warm-up. Memory fell by 16 to 17% on Linux and 6% on
-macOS. On macOS the recording (made on Linux) may also not represent the
-workload: there the compiler may build through LLVM, whose allocations
-do not go through the Zig allocator. A check of that was cut short when
-the Mac became unreachable.
+In the [Linux runs](../../apps/results/ground-truth-linux-amd64-098453/ground-truth.csv),
+the compiler spent 2 to 4% more CPU with SmpAllocator. Median user time
+fell on both inputs, but system time rose from 0.85 to 1.08 s on tests
+and from 0.78 to 0.96 s on objcopy. Warm replay missed that cost.
+Peak RSS fell by 16 to 17%.
+
+The [macOS runs at r40-51a873](../../apps/results/ground-truth-macos-arm64-51a873/zig.csv)
+repeated the [earlier comparison](../../apps/results/ground-truth-macos-arm64-098453/summary.txt)
+with fresh caches and retained all 20 samples. CPU medians differed by
+at most 0.02 s. Peak RSS fell by 5.6% on tests and 8.5% on objcopy.
+
+**The compiler workloads use different backends.** Adding
+`--show-builtin` to both pinned Zig 0.17.1 commands in `apps/ground-truth`
+gave the following `zig_backend` values for both inputs.
+
+| Host | Default | `-fllvm` | `-fno-llvm` |
+|---|---|---|---|
+| Linux x86-64 | stage2_x86_64 | stage2_llvm | stage2_x86_64 |
+| macOS ARM64 | stage2_llvm | stage2_llvm | stage2_aarch64 |
+
+The Linux trace misses the Mac's LLVM workload. Changing the Zig
+allocator also leaves LLVM's own C++ allocations outside the change.
+Use the measured compiler runs above for macOS. We excluded the Linux
+compiler trace from whole-program CPU estimates on the Mac.
 
 Lesson, now in the decision rule: a per-operation ratio says nothing about
 the program unless allocation is a large part of its CPU. The Zig
@@ -184,20 +209,38 @@ apps/record), the advisor now stays native unless the estimated saving is
 at least 1% of the program's CPU (`--min-saving`), and it reports the
 estimate either way.
 
-## Ground truth: ripgrep with powcap (Linux, 862d9f)
+## Running ripgrep with powcap
 
 `nix/ground-truth-ripgrep.nix` rebuilds the pinned ripgrep with
-`ThreadCached::new(&System, Policy::POWCAP)` as its global allocator;
-ripgrep's own test suite passes with it. Nine alternating runs each:
+`ThreadCached::new(&System, Policy::POWCAP)` as its global allocator.
+Ripgrep's own tests passed with it, including 494 tests on the Mac.
+The table gives medians of nine runs per build and input. The two builds
+ran in reverse order on every other run. CPU includes user and system
+time. Peak RSS is relative to System on the same host.
 
-| Workload | CPU, System | CPU, powcap | Peak RSS, powcap |
-|---|---:|---:|---:|
-| ripgrep-nixpkgs | 2.49 s | 2.49 s | 1.10 of System's |
-| ripgrep-zig | 0.51 s | 0.52 s | 1.20 |
+| Host | Threads | Workload | CPU, System | CPU, powcap | Peak RSS, powcap |
+|---|---:|---|---:|---:|---:|
+| Linux | 12 | ripgrep-nixpkgs | 2.49 s | 2.49 s | 1.10 |
+| Linux | 12 | ripgrep-zig | 0.51 s | 0.52 s | 1.20 |
+| macOS | 12 | ripgrep-nixpkgs | 4.58 s | 4.55 s | 1.01 |
+| macOS | 12 | ripgrep-zig | 1.02 s | 1.01 s | 0.96 |
+| macOS | 1 | ripgrep-nixpkgs | 1.73 s | 1.69 s | 1.00 |
+| macOS | 1 | ripgrep-zig | 0.25 s | 0.25 s | 1.00 |
 
-No CPU change; the caches' idle blocks cost 10 to 20% more peak memory.
-(One run of each shipped build read its files cold, at 6.3 and 1.2 s; the
-medians are unaffected.)
+The recorded workload used 12 search threads. On
+[Linux](../../apps/results/ground-truth-linux-amd64-862d9f/ground-truth.csv)
+peak RSS rose by 10 to 20% with no CPU benefit. The first shipped runs
+used 6.30 and 1.17 s of CPU. All runs count toward the medians. On
+[macOS](../../apps/results/ground-truth-macos-arm64-51a873/ground-truth.csv)
+median CPU fell by 0.66% and 0.98%. The paired differences went both ways
+on each input. System time dominated. Its medians for the shipped build
+were 4.24 s on nixpkgs and 0.97 s on the Zig search.
+
+The [one-thread control](../../apps/results/ground-truth-macos-arm64-51a873/ripgrep-j1.csv)
+changed only `-j 12` to `-j 1`. Its 2.3% median CPU reduction on nixpkgs
+did not carry over to the held-out Zig search. In separate untimed checks
+on macOS, sorted per-file match counts agreed across both binaries and
+both thread counts on each input.
 
 ## Advisor results with whole-program estimates (Linux, 862d9f)
 
@@ -209,14 +252,35 @@ Reports: `apps/results/linux-amd64-862d9f/`.
 | rustfmt | recommend quarter64 (1.09 chosen, 1.06 held out) | 1.5% (48 of 3180 ms) | not measured: rustfmt is built from the Rust toolchain's source |
 | Zig compiler | stay native (SmpAllocator 1.10 times cheaper per operation) | 0.4% (25 of 5873 ms) | CPU +2 to 4%, memory −17% |
 
-Where ground truth exists, the advice now agrees with it. The macOS
-reports at ebe317 predate the whole-program rule, and macOS has no
-measured program CPU (apps/record runs on Linux); the Mac became
-unreachable before ripgrep's ground truth could run there.
+## Whole-program estimates on ARM64 macOS at r40-51a873
 
-What this says about the project: on these three programs the
-allocator's per-operation advantage, though real and reproducible, is too
-small a share of the program to move its CPU by a measurable amount, and
-the policy's idle blocks cost memory. Allocation-dominated programs are
-where a policy can pay; the advisor now identifies them by the estimated
-share rather than the per-operation ratio.
+The Linux interposer needs glibc. For the two Rust programs we replayed
+the same Linux traces on macOS and supplied **macOS** CPU medians for
+the matching uninstrumented workloads. These estimates assume similar
+allocation counts and lifetimes across hosts. Neither trace measures that
+assumption. The replay also serializes the recorded threads.
+
+| Application | Replay result | Estimated CPU saving | Application check |
+|---|---|---:|---|
+| [ripgrep](../../apps/results/macos-arm64-51a873/ripgrep.txt) | stay native, powcap ratio 1.69 | 0.2% (11 of 4580 ms) | Both median differences below 1% at 12 threads |
+| [rustfmt](../../apps/results/macos-arm64-51a873/rustfmt.txt) | recommend quartercap, 1.35 chosen and 1.41 held out, 445 KiB peak idle | 5.8% (70 of 1210 ms) | Only the shipped build measured |
+| Zig compiler | omit estimate due to backend mismatch | unknown | SmpAllocator lowered peak RSS with little CPU change |
+
+To reproduce, run `apps/ground-truth OUT 9 ripgrep-nixpkgs ripgrep-zig`
+and `apps/ground-truth OTHER_OUT 5 zig-tests zig-objcopy`. For rustfmt,
+use the same pinned executable, Rust library sources and `--check
+--edition 2024` arguments as `apps/record`. Check for formatting diffs
+before accepting exit 1. The [five plain runs per input](../../apps/results/macos-arm64-51a873/rustfmt-plain.csv)
+used GNU time's user plus system CPU, with medians of 1.21 s for core
+and 0.29 s for alloc. Using the pinned LuaJIT, run `advisor/advise --lang
+rust --native system --rounds 5 --passes 2 --program-cpu-ms MS --validate
+HELD.tsa CHOSEN.tsa` for each pair. Use the shipped median for the chosen
+input only. The [run notes](../../apps/results/macos-arm64-51a873/host.txt)
+identify the traces and CPU inputs.
+
+**Rustfmt remains unverified on both hosts.** The pinned executable
+imports the Rust allocation, zeroed allocation, reallocation and release
+functions from `librustc_driver`. We checked the bindings with
+`LD_DEBUG=bindings` on Linux and `nm -m` on macOS. A rebuilt rustfmt
+needs a check that those calls actually reach the new allocator before
+comparing CPU, peak RSS and formatting output.
