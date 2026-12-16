@@ -196,7 +196,7 @@ pub fn main(init: std.process.Init) !void {
     if (workers < 1 or workers > 64 or passes < 1) return error.BadArguments;
 
     var buf: [8192]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(init.io, &buf);
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buf);
     const out = &stdout.interface;
 
     for (args[5..], 0..) |path, t| {

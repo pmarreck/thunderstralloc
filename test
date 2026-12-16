@@ -47,13 +47,20 @@ done
 # The timeout is only a hang backstop; nothing here is judged on time.
 scenarios=(contract/scenarios/*.scn)
 [ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
 contract() {
-    local label=$1 exe=$2 output status passed
+    local label=$1 exe=$2 log status passed
     echo "== $label"
-    time output=$(timeout 600 "$exe" "${scenarios[@]}" 2>/dev/null)
+    # Append to a file that already has content, as measurement scripts do:
+    # a writer that writes by position would overwrite the first line.
+    log="$scratch/${label// /-}.log"
+    echo "sentinel" >"$log"
+    time timeout 600 "$exe" "${scenarios[@]}" >>"$log" 2>/dev/null
     status=$?
-    grep -v '^ok ' <<<"$output"
-    passed=$(grep -c '^ok ' <<<"$output")
+    [ "$(head -1 "$log")" = sentinel ] || fail "$label overwrote output it was appending to"
+    grep -v '^ok \|^sentinel$' "$log"
+    passed=$(grep -c '^ok ' "$log")
     [ "$status" -eq 0 ] || fail "$label exited with status $status"
     [ "$passed" -eq "${#scenarios[@]}" ] || fail "$label passed $passed of ${#scenarios[@]} scenarios"
 }
