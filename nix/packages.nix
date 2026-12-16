@@ -97,14 +97,34 @@ let
       cd abi
       lib=${analysis}/lib/libthunderstralloc_analysis.a
       # Every declared function must be exported and called here.
-      bash check-inventory ${analysis}/include/thunderstralloc_analysis.h "$lib" analysis_consumer.c
+      bash check-inventory ${analysis}/include/thunderstralloc_analysis.h "$lib" analysis_consumer.c preload.c
       $CC -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I${analysis}/include \
         analysis_consumer.c "$lib" -lpthread -o c-abi-analysis
+    '' + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      # The malloc interposer (glibc only) and its test program.
+      $CC -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC -I${analysis}/include \
+        preload.c "$lib" -Wl,--exclude-libs,ALL -lpthread -o libthunderstralloc_preload.so
+      $CC -std=c11 -O2 -Wall -Wextra -Werror -I${analysis}/include preload_test.c -lpthread -o preload_test
+    '' + ''
       runHook postBuild
     '';
     installPhase = ''
       runHook preInstall
       install -Dm755 c-abi-analysis "$out/libexec/thunderstralloc/c-abi-analysis"
+    '' + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      install -Dm755 libthunderstralloc_preload.so "$out/lib/libthunderstralloc_preload.so"
+      install -Dm755 preload_test "$out/libexec/thunderstralloc-support/preload_test"
+      # Record the test program under the interposer, then check the export.
+      cat > "$out/libexec/thunderstralloc/c-abi-preload" <<EOF
+      #!/usr/bin/env bash
+      dir=\$(mktemp -d) || exit 1
+      trap 'rm -rf -- "\''${dir:?}"' EXIT
+      LD_PRELOAD=$out/lib/libthunderstralloc_preload.so TSA_RECORD="\$dir/run.tsa" \
+        $out/libexec/thunderstralloc-support/preload_test run || { echo "preload: the recorded run failed" >&2; exit 1; }
+      $out/libexec/thunderstralloc-support/preload_test check "\$dir/run.tsa"
+      EOF
+      chmod 755 "$out/libexec/thunderstralloc/c-abi-preload"
+    '' + ''
       runHook postInstall
     '';
   };

@@ -45,8 +45,10 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
 done
 # Zig library, runner, recorder, adapter and program replay; Rust library,
 # runner, benchmark, lifetime, global, adapter and adapter-global tests; the
-# C ABI consumer.
-[ "$ran" -ge 13 ] || fail "expected at least 13 test executables, ran $ran"
+# C ABI consumer; on Linux, the malloc interposer.
+expected=13
+[ "$(uname -s)" = Linux ] && expected=14
+[ "$ran" -ge "$expected" ] || fail "expected at least $expected test executables, ran $ran"
 
 run_suite "advisor" "$luajit" advisor/test.lua
 
