@@ -7,8 +7,11 @@
  * match releases with allocations; they are never stored in the event log
  * or exported, and no payload bytes are read.
  *
- * Every function is safe to call from any thread. A spin lock serializes
- * recording; its cost is part of the measured instrumentation overhead.
+ * Every function is safe to call from any thread. Each thread records into
+ * its own lane (up to max_threads; later threads share the last lane), and
+ * the live table is split into independently locked shards, so threads
+ * rarely wait for each other. The cost of recording is reported with every
+ * profile; see docs/plan_context/analyzer.md for measurements.
  */
 #ifndef THUNDERSTRALLOC_ANALYSIS_H
 #define THUNDERSTRALLOC_ANALYSIS_H
@@ -31,16 +34,17 @@ extern "C" {
 
 /* Summary flags. */
 #define TSA_LOG_FULL 1u  /* the event log filled; later events were counted only */
-#define TSA_LIVE_FULL 2u /* the live table filled; some blocks were not tracked */
-#define TSA_THREADS_FULL 4u /* more threads than max_threads; extras share the last index */
+#define TSA_LIVE_FULL 2u /* a live-table shard filled; some blocks were not tracked */
+#define TSA_THREADS_FULL 4u /* more threads than max_threads; extras share the last lane */
 
 typedef struct tsa_recorder tsa_recorder;
 
 typedef struct {
     uint32_t abi_version; /* TSA_ABI_VERSION */
-    uint32_t max_threads; /* distinct thread tokens told apart: 1 to 255 */
+    uint32_t max_threads; /* threads given their own lane: 1 to 255 */
     uint64_t max_events;  /* event log capacity: 1 to 2^31 */
-    uint64_t max_live;    /* live blocks tracked at once: 1 to 2^28 */
+    uint64_t max_live;    /* live blocks the table is sized for: 1 to 2^28; up to
+                           * 512 exactly, beyond that per shard (see live_full) */
 } tsa_config;
 
 /* Memory a recorder needs for `config`, in bytes, or 0 if the config is
@@ -83,16 +87,20 @@ typedef struct {
     uint64_t untracked_allocs;  /* allocations missed because the live table was full */
     uint64_t live_blocks;
     uint64_t live_bytes;
+    /* Exact while one thread records. With several, threads publish their
+     * changes in batches, so a peak can be off by up to 64 blocks and 64 KiB
+     * for each other recording thread. */
     uint64_t peak_live_blocks;
     uint64_t peak_live_bytes;
     uint64_t transfers;         /* releases on a thread other than the allocating one */
-    uint64_t threads;           /* distinct thread tokens seen */
+    uint64_t threads;           /* lanes in use: distinct thread tokens, up to max_threads */
     uint64_t overaligned;       /* allocations aligned to more than 16 bytes */
     uint64_t large;             /* allocations larger than 16 KiB */
     uint64_t events;            /* events in the log */
     uint64_t dropped_events;    /* events counted after the log filled */
     /* Releases by lifetime: bucket i counts lifetimes of [2^i, 2^(i+1))
-     * intervening allocations; bucket 0 also counts zero. */
+     * later allocations by the thread that allocated the block; bucket 0
+     * also counts zero. */
     uint64_t lifetimes[TSA_LIFETIME_BUCKETS];
     /* Allocations by size: bucket i counts sizes in [2^i, 2^(i+1)) bytes;
      * bucket 0 also counts zero. */
@@ -105,7 +113,9 @@ int tsa_recorder_summary(tsa_recorder *r, tsa_summary *out, size_t out_size);
 
 /* Serialize the summary and event log (format TSA1, docs/TRACE_FORMAT.md)
  * into `buf`. With buf NULL or too small, stores the needed size in
- * `written` and returns TSA_ERR_SPACE. */
+ * `written` and returns TSA_ERR_SPACE; that also happens if events arrive
+ * while exporting, so retry with the new size. Stop recording first for an
+ * export whose counters and events agree exactly. */
 int tsa_recorder_export(tsa_recorder *r, uint8_t *buf, size_t buf_len, size_t *written);
 
 #ifdef __cplusplus

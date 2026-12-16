@@ -138,3 +138,74 @@ One worker pays about 30 to 60 ns per step (two recorded events). Twelve
 workers pay 14 to 18 microseconds: every event takes the one spin lock, and
 waiting threads spin, which counts as CPU time. This violates the bounded
 overhead requirement; the recorder needs per-thread state.
+
+## Concurrent recorder
+
+Design (`zig/analysis/recorder.zig`, `zig/analysis/table.zig`):
+
+- Lanes: each thread token claims a lane (counters, its own position in
+  the log, a lock only it normally takes) through a lock-free token map.
+  Threads beyond `max_threads` share the last lane, flagged.
+- Log: lanes claim chunks of up to 256 events from one atomic cursor
+  (smaller for small logs, so every lane can claim several). A lane leaves
+  a chunk only when it is full, so a reader treats every claimed chunk as
+  full except the lanes' current ones, which it reads under each lane's
+  lock after reading the cursor. Nothing shared is written per event.
+- Live table: shards by the top bits of a SplitMix64 hash of the address,
+  each on its own cache line with its own lock; slots by the low bits. One
+  exact shard up to 512 blocks; beyond that up to 64 shards, each limited
+  to three quarters of its slots.
+- Peaks: lanes publish their change in live totals after 64 blocks or
+  64 KiB; peaks are raised to the published totals plus the lane's own
+  pending change, so they are exact for one thread and within 64 blocks
+  and 64 KiB per other thread otherwise.
+- Interface unchanged except the reported memory alignment (128, one cache
+  line per lane) and two semantics, both documented in the header and
+  `docs/TRACE_FORMAT.md`: lifetimes count the allocating thread's own later
+  allocations, and objects are numbered per thread, with byte 3 of each
+  event naming the owner. Single-thread exports are byte-identical to the
+  first recorder's: the three fixture hashes did not change.
+
+Steps that each measurably helped (Zig, twelve workers, ns per step on
+phase / log2048 / uniform):
+
+| Version | phase | log2048 | uniform |
+|---|---:|---:|---:|
+| one lock (66e9284) | 17,485 | 18,281 | 18,519 |
+| lanes, sharded table, per-chunk fill counters | 851 | 890 | 810 |
+| fill counters moved into lanes (they false-shared) | 583 | 727 | 487 |
+| one shard per cache line | 449 | 565 | 370 |
+
+Separating the cursor from the read-mostly header made no measurable
+difference and is kept for clarity. The remaining cost is cache-line
+migration, not waiting: every event touches a shard chosen by address, so
+its lock line and entry line were usually last written by another core
+(the pinned CPUs span two CCDs). A per-thread table of young blocks, so
+that same-thread releases touch no shared line, is the next step (PLAN
+idea).
+
+Current cost, x86-64 Linux, pinned, two rounds, ns of thread CPU per
+release-and-allocate step:
+
+| Trace | Zig smp 1 | recording 1 | smp 12 | recording 12 | Rust System 1 | recording 1 | System 12 | recording 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| phase | 17.1 | 73.9 | 93.3 | 433.7 | 58.6 | 114.6 | 69.5 | 530.3 |
+| log2048 | 17.6 | 86.9 | 68.7 | 547.5 | 34.6 | 100.9 | 39.5 | 547.2 |
+| uniform | 18.0 | 75.3 | 56.6 | 352.0 | 65.0 | 113.1 | 67.1 | 487.0 |
+
+Retired instructions per step with one worker (phase, differenced over
+8 and 16 passes): recording adds 521 in Zig and 473 in Rust, so the two
+adapters cost the same; Rust's one-worker time rose about 20 ns from the
+first recorder without more instructions.
+
+Mutants of the concurrent recorder, each on a scratch copy, each caught:
+the export ignoring lanes' partial chunks (counters, export order), every
+thread in one lane (adapter scenarios, transfers), never publishing
+(publish bound), lifetimes from the releasing thread's count (lifetimes),
+the shard limit ignored (full-table flags), the lane lock dropped (shared
+overflow lane, a new test), the shard lock dropped (concurrency, export
+order), `find` returning the newest entry (moved-block race), and peaks
+ignoring the lane's pending change (counters). With the shard limit
+ignored, the first run hung in an unbounded probe loop; the shard's probe
+loops are now bounded by its size, the mutant fails on an assertion
+instead, and `./test` runs each test executable under a hang backstop.

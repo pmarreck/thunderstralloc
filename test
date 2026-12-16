@@ -32,7 +32,8 @@ run_suite() {
     local label=$1
     shift
     echo "== $label"
-    time "$@" || fail "$label"
+    # The timeout is only a hang backstop; nothing here is judged on time.
+    time timeout 600 "$@" || fail "$label"
 }
 
 ran=0

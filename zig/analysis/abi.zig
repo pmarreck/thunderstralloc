@@ -19,6 +19,10 @@ export fn tsa_recorder_align() usize {
 export fn tsa_recorder_init(config: ?*const rec.Config, memory: ?*anyopaque, memory_len: usize, out: ?*?*Recorder) c_int {
     const c = config orelse return rec.err_config;
     const o = out orelse return rec.err_config;
+    // Version first: a caller built for another version may differ in
+    // everything else.
+    if (c.abi_version != rec.abi_version) return rec.err_version;
+    if (rec.bytesFor(c.*) == 0) return rec.err_config;
     const m = memory orelse return rec.err_memory;
     if (@intFromPtr(m) % rec.memory_align != 0) return rec.err_memory;
     const bytes: [*]align(rec.memory_align) u8 = @ptrCast(@alignCast(m));
@@ -57,11 +61,14 @@ export fn tsa_recorder_summary(r: ?*Recorder, out: ?*rec.Summary, out_size: usiz
 export fn tsa_recorder_export(r: ?*Recorder, buf: ?[*]u8, buf_len: usize, written: ?*usize) c_int {
     const recorder = r orelse return rec.err_config;
     const w = written orelse return rec.err_config;
-    const need = recorder.exportBytes();
-    w.* = need;
+    w.* = recorder.exportBytes();
     const b = buf orelse return rec.err_space;
-    if (buf_len < need) return rec.err_space;
-    w.* = recorder.exportTo(b[0..buf_len]);
+    if (buf_len < w.*) return rec.err_space;
+    w.* = recorder.exportTo(b[0..buf_len]) catch {
+        // Events arrived since the size was read.
+        w.* = recorder.exportBytes();
+        return rec.err_space;
+    };
     return rec.ok;
 }
 

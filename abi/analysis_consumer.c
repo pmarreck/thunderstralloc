@@ -53,13 +53,14 @@ static void configuration(void) {
 static void counters(void) {
     void *memory;
     tsa_recorder *r = create(8, 100, 100, &memory);
+    /* Every block grows on thread 1, so the peaks are exact. */
     tsa_record_phase(r, 1, 7);
     tsa_record_alloc(r, 1, addr(1), 100, 16);
     tsa_record_alloc(r, 1, addr(2), 3000, 64);
-    tsa_record_alloc(r, 2, addr(3), 20000, 16);
+    tsa_record_alloc(r, 1, addr(3), 20000, 16);
+    tsa_record_realloc(r, 1, addr(3), 20000, addr(4), 30000, 16);
     tsa_record_free(r, 1, addr(1), 100, 16);
     tsa_record_free(r, 2, addr(2), 3000, 64);
-    tsa_record_realloc(r, 2, addr(3), 20000, addr(4), 30000, 16);
     tsa_record_free(r, 2, addr(9), 10, 16);
 
     tsa_summary s;
@@ -76,7 +77,7 @@ static void counters(void) {
     CHECK(s.live_blocks == 1);
     CHECK(s.live_bytes == 30000);
     CHECK(s.peak_live_blocks == 3);
-    CHECK(s.peak_live_bytes == 30000);
+    CHECK(s.peak_live_bytes == 33100);
     CHECK(s.transfers == 1);
     CHECK(s.threads == 2);
     CHECK(s.overaligned == 1);

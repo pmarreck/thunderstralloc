@@ -24,12 +24,11 @@ pub const default_config: Config = .{ .abi_version = abi_version, .max_threads =
 
 pub const Error = error{ Version, Config, OutOfMemory };
 
-const memory_align = 16;
-
 /// A recorder and the memory it lives in.
 pub const Recorder = struct {
     raw: *c.tsa_recorder,
-    memory: []align(memory_align) u8,
+    memory: []u8,
+    alignment: Alignment,
     backing: Allocator,
 
     /// Create a recorder in memory from `backing`, which must not be an
@@ -37,12 +36,13 @@ pub const Recorder = struct {
     pub fn init(backing: Allocator, config: Config) Error!Recorder {
         const n = c.tsa_recorder_bytes(&config);
         if (n == 0) return if (config.abi_version != abi_version) error.Version else error.Config;
-        if (c.tsa_recorder_align() > memory_align) return error.Version;
-        const memory = try backing.alignedAlloc(u8, .fromByteUnits(memory_align), n);
+        // The alignment is the library's to choose, so it is known only now.
+        const alignment: Alignment = .fromByteUnits(c.tsa_recorder_align());
+        const memory = (backing.rawAlloc(n, alignment, @returnAddress()) orelse return error.OutOfMemory)[0..n];
         var raw: ?*c.tsa_recorder = null;
         const status = c.tsa_recorder_init(&config, memory.ptr, memory.len, &raw);
-        if (status == c.TSA_OK) return .{ .raw = raw.?, .memory = memory, .backing = backing };
-        backing.free(memory);
+        if (status == c.TSA_OK) return .{ .raw = raw.?, .memory = memory, .alignment = alignment, .backing = backing };
+        backing.rawFree(memory, alignment, @returnAddress());
         return switch (status) {
             c.TSA_ERR_CONFIG => error.Config,
             c.TSA_ERR_MEMORY => error.OutOfMemory,
@@ -53,7 +53,7 @@ pub const Recorder = struct {
 
     /// Stop every `Recording` that uses this recorder first.
     pub fn deinit(self: *Recorder) void {
-        self.backing.free(self.memory);
+        self.backing.rawFree(self.memory, self.alignment, @returnAddress());
         self.* = undefined;
     }
 
