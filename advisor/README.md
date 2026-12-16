@@ -1,22 +1,29 @@
 # Advisor
 
 Turns a recorded allocation trace (TSA1, `docs/TRACE_FORMAT.md`) into a
-recommendation: use a thunderstralloc policy, stay with the native
-allocator, or abstain. It never switches anything itself.
+recommendation: use a thunderstralloc policy, switch to another standard
+allocator, stay with the native allocator, or abstain. It never switches
+anything itself.
 
 1. `tsa1.lua` reads the trace, merges the threads' event sequences into one
    causal sequence (each thread's events in its own order, each object's
    allocation before its reallocations and release), maps objects to
    reusable slots, and writes a replay program (TSR1, below).
 2. Each language's benchmark replays the program through every policy and
-   that language's native allocator, timing the part to choose on and the
-   held-out part separately, with one cache per recorded thread.
+   that language's standard allocators (SmpAllocator and libc's malloc for
+   Zig, System for Rust), timing the part to choose on and the held-out
+   part separately, with one cache per recorded thread. Each block's first
+   word carries a marker, as programs usually write a pointer-sized field
+   first.
 3. `decide.lua` decides from those measurements.
 
 ## Decision
 
 Ratios are native CPU per operation over policy CPU per operation, paired
-by measurement round; above 1 means the policy is cheaper.
+by measurement round; above 1 means the policy is cheaper. Native is the
+allocator the program uses now (`--native`). The other standard allocators
+compete like policies; when one wins, the advice is to switch to it, and
+its own retention is not measured.
 
 - Abstain when the trace cannot support a decision: fewer than 10,000
   allocations, a log that lost more than half the run, more than 1% of
@@ -29,10 +36,20 @@ by measurement round; above 1 means the policy is cheaper.
   (default 5%).
 - Abstain if the best policy is cheaper in the median but not in every
   round, or if the held-out part does not confirm it.
-- Otherwise recommend it, with both ratios.
+- Given the CPU the program spent in the recorded run
+  (`--program-cpu-ms`), stay native unless the per-operation saving over
+  every operation of the run comes to at least 1% of it (`--min-saving`).
+  On ripgrep and the Zig compiler, wins of 1.1 to 1.9 times per operation
+  came to under 0.5% of the program, and rebuilt programs confirmed no CPU
+  gain (`docs/plan_context/applications.md`).
+- Otherwise recommend it, with both ratios and the estimated share.
 
 A run that used several threads carries a caveat: the replay runs them on
 one thread, so contention inside the native allocator is not reproduced.
+Replay also cannot see kernel time: passes run warm, after a warm-up, so
+page faults and memory mapping are not measured. And replayed ratios
+depend on the harness: Zig caching policies rate up to 20 to 26% lower in
+program replay than in the fixture benchmark (`bench/harness-agreement`).
 
 ## TSR1 replay programs
 

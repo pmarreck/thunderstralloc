@@ -45,7 +45,8 @@ nix build      # everything
 ```sh
 nix build .#abi    # result/lib/libthunderstralloc_preload.so (Linux)
 LD_PRELOAD=$PWD/result/lib/libthunderstralloc_preload.so TSA_RECORD=run.%p.tsa your-program ...
-luajit advisor/advise --lang rust --native system --validate held-out.tsa run.1234.tsa
+luajit advisor/advise --lang rust --native system --program-cpu-ms 2500 \
+    --validate held-out.tsa run.1234.tsa
 ```
 
 Or record from inside a Rust program:
@@ -56,9 +57,16 @@ static GLOBAL: thunderstralloc_record::Recording<std::alloc::System> =
     thunderstralloc_record::Recording::new(std::alloc::System);
 ```
 
+`--program-cpu-ms` is the CPU the program spent in the recorded run
+without recording; with it, the advisor stays native unless the estimated
+saving is at least 1% of the program.
+
 `apps/record` and `apps/advise` do this for a set of real programs at
-pinned versions. Measurements and their caveats are in
-`docs/plan_context/` and `bench/results/`.
+pinned versions, and `apps/ground-truth` checks the advice against the
+programs rebuilt with the advised allocator. So far, on ripgrep and the
+Zig compiler, faster allocation did not reduce whole-program CPU, and the
+advisor now says so. Measurements and their caveats are in
+`docs/plan_context/applications.md` and `bench/results/`.
 
 ## Layout
 
