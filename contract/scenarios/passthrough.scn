@@ -1,0 +1,18 @@
+# Oversized and over-aligned requests pass through unchanged.
+policy quarter64
+alloc big 20000          # above max_size
+expect passthrough=1 backing_live_bytes=20000
+free big
+expect backing_frees=1 idle_blocks=0
+alloc wide 64 align=64
+expect passthrough=2 backing_live_bytes=64
+free wide
+alloc page 4096 align=4096
+expect passthrough=3 backing_live_bytes=4096
+free page
+alloc narrow 64 align=8  # alignment up to 16 bytes is cached
+expect misses=1 backing_live_bytes=64
+free narrow
+expect idle_blocks=1 backing_live_blocks=1
+trim
+expect backing_live_blocks=0

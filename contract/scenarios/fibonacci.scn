@@ -1,0 +1,13 @@
+# Fibonacci spacing rounds to Fibonacci numbers of units.
+policy fib64
+alloc a 144              # 9 units, capacity 13 units
+expect backing_live_bytes=208
+free a
+alloc b 208              # 13 units, same class
+same b a
+alloc c 209              # 14 units, capacity 21 units
+expect backing_live_bytes=544
+free b
+free c
+trim
+expect backing_live_blocks=0

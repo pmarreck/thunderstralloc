@@ -2,33 +2,50 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    // Shipped artifacts default to ReleaseFast. Tests default to ReleaseSafe
-    // so safety checks stay observable.
+    // Shipped artifacts default to fast. Tests and the contract runner
+    // default to safe so safety checks stay observable.
     const optimize = b.option(std.lang.Optimize, "optimize", "Library optimization mode (default: fast)") orelse .fast;
     const test_optimize = b.option(std.lang.Optimize, "test-optimize", "Test optimization mode (default: safe)") orelse .safe;
 
-    const lib_mod = b.addModule("thunderstralloc", .{
+    _ = b.addModule("thunderstralloc", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    _ = lib_mod;
+    // The runner and its tests see only the public module, built for tests.
+    const public_for_tests = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = test_optimize,
+    });
 
-    // Unit tests compile the library sources directly in test mode.
+    const libexec: std.Build.Step.InstallArtifact.Options = .{
+        .dest_dir = .{ .override = .{ .custom = "libexec/thunderstralloc" } },
+    };
+
     const unit_tests = b.addTest(.{
-        .name = "thunderstralloc-zig-unit",
+        .name = "zig-unit-thunderstralloc",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/root.zig"),
             .target = target,
             .optimize = test_optimize,
         }),
     });
-    const install_unit = b.addInstallArtifact(unit_tests, .{
-        .dest_dir = .{ .override = .{ .custom = "libexec/thunderstralloc" } },
-    });
-    b.getInstallStep().dependOn(&install_unit.step);
+    b.getInstallStep().dependOn(&b.addInstallArtifact(unit_tests, libexec).step);
 
-    const run_unit = b.addRunArtifact(unit_tests);
+    const runner_module = b.createModule(.{
+        .root_source_file = b.path("contract/main.zig"),
+        .target = target,
+        .optimize = test_optimize,
+        .imports = &.{.{ .name = "thunderstralloc", .module = public_for_tests }},
+    });
+    const runner = b.addExecutable(.{ .name = "thunderstralloc-contract-zig", .root_module = runner_module });
+    b.installArtifact(runner);
+
+    const runner_tests = b.addTest(.{ .name = "zig-unit-contract", .root_module = runner_module });
+    b.getInstallStep().dependOn(&b.addInstallArtifact(runner_tests, libexec).step);
+
     const test_step = b.step("test", "Run Zig unit tests");
-    test_step.dependOn(&run_unit.step);
+    test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    test_step.dependOn(&b.addRunArtifact(runner_tests).step);
 }

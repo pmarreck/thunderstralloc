@@ -1,0 +1,18 @@
+# Reallocation stays in place within a class and moves across classes.
+policy quarter64
+alloc a 100              # 7 units
+realloc a 110            # still 7 units
+stayed a
+expect backing_allocs=1
+realloc a 200            # 13 units, capacity 14: the old block is cached
+moved a
+expect idle_blocks=1 idle_bytes=112 backing_live_bytes=336
+realloc a 30000          # leaves the cached range
+moved a
+expect passthrough=1 idle_blocks=2 idle_bytes=336
+realloc a 31000          # both sizes pass through: the backing allocator decides
+realloc a 50             # back into the cached range
+moved a
+free a
+trim
+expect backing_live_blocks=0

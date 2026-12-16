@@ -1,0 +1,10 @@
+# max_size is the largest cached request.
+policy quarter64
+alloc a 16384            # 1024 units, the last class below max_size
+alloc b 16385
+expect misses=1 passthrough=1 backing_live_bytes=32769
+free a
+free b
+expect idle_blocks=1 idle_bytes=16384
+trim
+expect backing_live_blocks=0

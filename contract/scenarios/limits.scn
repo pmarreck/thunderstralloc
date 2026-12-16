@@ -1,0 +1,18 @@
+# The per-class block limit and the idle budget both release excess blocks.
+policy pow64 blocks=2 idle_bytes=191
+alloc a 64
+alloc b 64
+alloc c 64
+alloc d 64
+free a
+free b
+free c
+free d
+expect idle_blocks=2 idle_bytes=128 released=2 backing_live_blocks=2
+alloc e 32
+alloc f 32
+free e                   # 128 + 32 fits the 191-byte budget
+free f                   # another 32 does not
+expect idle_blocks=3 idle_bytes=160 released=3
+trim
+expect backing_live_blocks=0

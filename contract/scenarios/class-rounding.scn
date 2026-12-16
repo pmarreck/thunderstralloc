@@ -1,0 +1,15 @@
+# Requests round up to their class capacity; one class serves its whole range.
+policy quarter64
+alloc a 145              # 10 units, capacity 10 units
+expect backing_live_bytes=160
+free a
+alloc b 160              # 10 units, same class
+same b a
+alloc c 161              # 11 units, capacity 12 units
+differ c a
+expect hits=1 misses=2 backing_live_bytes=352
+free b
+free c
+expect idle_blocks=2 idle_bytes=352
+trim
+expect backing_live_blocks=0

@@ -1,0 +1,14 @@
+# A per-class byte cap limits large classes more than small ones.
+policy quartercap
+alloc a 16384
+alloc b 16384
+free a
+free b                   # 16 KiB per class holds one 16 KiB block
+expect idle_blocks=1 idle_bytes=16384 released=1
+alloc c 16
+alloc d 16
+free c
+free d                   # small classes still hold up to 64 blocks
+expect idle_blocks=3 idle_bytes=16416
+trim
+expect backing_live_blocks=0

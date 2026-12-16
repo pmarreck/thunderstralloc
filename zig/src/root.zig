@@ -13,6 +13,9 @@ pub const Policy = pool.Policy;
 pub const PolicyError = pool.PolicyError;
 pub const Pool = pool.Pool;
 pub const Cache = cache.Cache;
+pub const Stats = cache.Stats;
+pub const Idle = cache.Idle;
+pub const AuditError = cache.AuditError;
 
 test {
     _ = classes;

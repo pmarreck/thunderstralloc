@@ -1,0 +1,22 @@
+# A released block serves the next request of its class without a backing
+# call, and is handed out once.
+policy quarter64
+alloc a 100              # 7 units: capacity 7 units, 112 bytes
+free a
+expect hits=0 misses=1 idle_blocks=1 idle_bytes=112 backing_allocs=1 backing_frees=0
+alloc b 100
+same b a
+expect hits=1 misses=1 idle_blocks=0 backing_allocs=1
+alloc b2 100             # the list is empty again: a new block
+differ b2 b
+expect hits=1 misses=2 backing_allocs=2
+free b
+free b2
+alloc c 110              # LIFO: the most recent release comes back first
+same c b2
+alloc d 112
+same d b
+free c
+free d
+trim
+expect idle_blocks=0 backing_frees=2 backing_live_blocks=0

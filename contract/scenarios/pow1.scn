@@ -1,0 +1,9 @@
+# One block per class.
+policy pow1
+alloc a 64
+alloc b 64
+free a
+free b
+expect idle_blocks=1 released=1
+trim
+expect backing_live_blocks=0

@@ -12,6 +12,6 @@ mod pool;
 #[cfg(test)]
 mod counting;
 
-pub use cache::{Cache, Stats};
+pub use cache::{AuditError, Cache, Stats};
 pub use classes::Spacing;
 pub use pool::{AllocError, Policy, PolicyError, Pool};

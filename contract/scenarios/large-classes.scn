@@ -1,0 +1,17 @@
+# Classes extend to 16 MiB, across allocator slab and page thresholds.
+policy quarter64 max_size=16777216
+alloc a 65536            # 4096 units
+expect backing_live_bytes=65536
+alloc b 70000            # 4375 units, capacity 5120 units
+expect backing_live_bytes=147456
+free a
+free b
+expect idle_blocks=2 idle_bytes=147456
+alloc c 65000            # 4063 units, capacity 4096 units
+same c a
+alloc d 16777216         # the largest cached size
+free d
+expect idle_bytes=16859136
+free c
+trim
+expect backing_live_blocks=0

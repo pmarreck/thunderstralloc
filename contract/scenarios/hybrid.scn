@@ -1,0 +1,15 @@
+# The recent block sits in front of the class lists.
+policy hybrid
+alloc a 64
+alloc b 64
+free a                   # held as the recent block
+free b                   # replaces it; a moves to its class list
+alloc c 64
+same c b
+alloc d 64
+same d a
+expect hits=2 misses=2 idle_blocks=0
+free c
+free d
+trim
+expect backing_live_blocks=0

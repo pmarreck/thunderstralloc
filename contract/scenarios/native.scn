@@ -1,0 +1,9 @@
+# The native control holds nothing and changes no sizes.
+policy native
+alloc a 100
+expect passthrough=1 backing_live_bytes=100
+free a
+alloc b 100
+expect backing_allocs=2 backing_frees=1 idle_blocks=0
+free b
+expect backing_live_blocks=0

@@ -1,0 +1,28 @@
+# Blocks outlive the worker that allocated them and are released at once,
+# through another cache or the pool, without another worker starting.
+policy quarter64
+worker w
+on w alloc a1 3000
+on w alloc a2 3000
+on w alloc a3 3000
+on w alloc a4 3000
+on w alloc a5 3000
+on w alloc a6 3000
+on w alloc a7 3000
+on w alloc a8 3000
+on w alloc spare 3000
+on w free spare
+on w expect idle_blocks=1
+exit w                   # the worker's idle block leaves with it
+expect backing_live_blocks=8
+free a1
+free a2
+free a3
+free a4
+pool free a5
+pool free a6
+pool free a7
+pool free a8
+expect idle_blocks=4 backing_live_blocks=4
+trim
+expect backing_live_blocks=0 backing_live_bytes=0

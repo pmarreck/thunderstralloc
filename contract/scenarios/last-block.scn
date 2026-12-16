@@ -1,0 +1,13 @@
+# One recent block, reused only within its class.
+policy last_block
+alloc x 200
+free x
+alloc y 240              # same power-of-two class (256 bytes)
+same y x
+free y
+alloc z 300              # next class (512 bytes)
+differ z y
+free z                   # displaces the 256-byte block, which has no bin
+expect idle_blocks=1 idle_bytes=512 hits=1 misses=2 released=1 backing_frees=1
+trim
+expect backing_live_blocks=0

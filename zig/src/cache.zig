@@ -20,6 +20,14 @@ const retired: Thread.Id = 0;
 
 const Node = struct { next: ?*Node };
 
+/// An idle block: its address and capacity in bytes.
+pub const Idle = struct { addr: usize, bytes: usize };
+
+pub const AuditError = error{
+    /// An idle list does not match its count.
+    CorruptList,
+};
+
 pub const Stats = struct {
     /// Cached requests served from idle blocks.
     hits: u64 = 0,
@@ -76,6 +84,22 @@ pub const Cache = struct {
         }
         self.stats.idle_blocks = 0;
         self.stats.idle_bytes = 0;
+    }
+
+    /// Visit every idle block. Each list is walked at most one node past its
+    /// count, so a corrupted list is reported rather than followed. Owner
+    /// thread only.
+    pub fn audit(self: *const Cache, context: anytype, comptime visit: fn (@TypeOf(context), Idle) void) AuditError!void {
+        if (self.last) |p| visit(context, .{ .addr = @intFromPtr(p), .bytes = self.pool.classBytes(self.last_class) });
+        for (self.heads, self.counts, 0..) |head, n, i| {
+            var node = head;
+            for (0..n) |_| {
+                const live = node orelse return error.CorruptList;
+                visit(context, .{ .addr = @intFromPtr(live), .bytes = self.pool.classBytes(@intCast(i)) });
+                node = live.next;
+            }
+            if (node != null) return error.CorruptList;
+        }
     }
 
     pub fn isOwner(self: *const Cache) bool {

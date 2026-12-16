@@ -31,6 +31,12 @@ pub struct Stats {
     pub peak_idle_bytes: u64,
 }
 
+/// An idle list does not match its count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditError {
+    pub class: u8,
+}
+
 struct Node {
     next: Option<NonNull<Node>>,
 }
@@ -60,6 +66,32 @@ impl<'p, B: GlobalAlloc> Cache<'p, B> {
 
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Every idle block as (address, capacity in bytes). Each list is walked
+    /// at most one node past its count, so a corrupted list is reported
+    /// rather than followed.
+    pub fn audit(&self) -> Result<Vec<(usize, usize)>, AuditError> {
+        let mut idle = Vec::new();
+        if let Some((p, class)) = self.last {
+            idle.push((p.as_ptr() as usize, self.pool.class_bytes(class)));
+        }
+        for class in 0..MAX_CLASSES {
+            let mut node = self.heads[class];
+            for _ in 0..self.counts[class] {
+                let Some(n) = node else {
+                    return Err(AuditError { class: class as u8 });
+                };
+                idle.push((n.as_ptr() as usize, self.pool.class_bytes(class as u8)));
+                // SAFETY: the first `counts[class]` nodes of a list are idle
+                // blocks written by `put`.
+                node = unsafe { n.as_ptr().read().next };
+            }
+            if node.is_some() {
+                return Err(AuditError { class: class as u8 });
+            }
+        }
+        Ok(idle)
     }
 
     /// Allocate `layout`. Zero-size requests return an aligned dangling pointer.

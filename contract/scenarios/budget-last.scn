@@ -1,0 +1,13 @@
+# A block that would exceed the budget is released and the held block stays.
+policy last_block idle_bytes=300
+alloc a 256
+free a
+expect idle_bytes=256
+alloc b 512
+free b
+expect idle_bytes=256 idle_blocks=1 released=1
+alloc c 256
+same c a
+free c
+trim
+expect backing_live_blocks=0

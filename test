@@ -40,8 +40,25 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
     run_suite "$(basename "$exe")" "$exe"
     ran=$((ran + 1))
 done
-# Zig unit, Rust library unit and Rust contract-runner unit executables.
-[ "$ran" -ge 3 ] || fail "expected at least 3 unit test executables, ran $ran"
+# Zig library, Zig runner, Rust library and Rust runner unit executables.
+[ "$ran" -ge 4 ] || fail "expected at least 4 unit test executables, ran $ran"
+
+# Shared contract: every scenario through each language's public API.
+# The timeout is only a hang backstop; nothing here is judged on time.
+scenarios=(contract/scenarios/*.scn)
+[ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
+contract() {
+    local label=$1 exe=$2 output status passed
+    echo "== $label"
+    time output=$(timeout 600 "$exe" "${scenarios[@]}" 2>/dev/null)
+    status=$?
+    grep -v '^ok ' <<<"$output"
+    passed=$(grep -c '^ok ' <<<"$output")
+    [ "$status" -eq 0 ] || fail "$label exited with status $status"
+    [ "$passed" -eq "${#scenarios[@]}" ] || fail "$label passed $passed of ${#scenarios[@]} scenarios"
+}
+contract "zig contract" "$zig_out/bin/thunderstralloc-contract-zig"
+contract "rust contract" "$rust_out/bin/thunderstralloc-contract"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures failure(s)" >&2

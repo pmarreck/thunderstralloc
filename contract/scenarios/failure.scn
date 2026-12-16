@@ -1,0 +1,20 @@
+# Failures change nothing and leave original blocks live and intact.
+policy quarter64
+alloc a 100
+fail 1
+alloc b 200 fails
+expect misses=2 backing_allocs=1 idle_blocks=0
+fail 1
+realloc a 5000 fails     # growth into another class needs a new block
+fail 1
+realloc a 40000 fails    # growth into the pass-through range
+realloc a 110            # an in-class resize needs no backing call
+stayed a
+free a
+expect idle_blocks=1
+alloc c 30000
+fail 1
+realloc c 60000 fails    # pass-through growth
+free c
+trim
+expect backing_live_blocks=0

@@ -1,0 +1,16 @@
+# A release on another thread while the owner lives goes to that thread's cache.
+policy quarter64
+worker w
+on w alloc a 100
+free a
+expect idle_blocks=1
+on w expect idle_blocks=0
+on w alloc b 100         # the owner does not see the block main holds
+on w expect misses=2 hits=0
+alloc c 100
+same c a
+on w free b
+exit w
+free c
+trim
+expect backing_live_blocks=0

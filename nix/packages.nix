@@ -63,10 +63,19 @@ let
     done
     touch "$out"
   '';
+
+  scenarios = source [ ../contract ];
+  runContract = name: exe: pkgs.runCommand "thunderstralloc-check-${name}" { } ''
+    cd ${scenarios}
+    ${exe} contract/scenarios/*.scn
+    touch "$out"
+  '';
 in {
   inherit zig rust all;
   checks = {
     zig-unit = runTests "zig-unit" zig;
     rust-unit = runTests "rust-unit" rust;
+    zig-contract = runContract "zig-contract" "${zig}/bin/thunderstralloc-contract-zig";
+    rust-contract = runContract "rust-contract" "${rust}/bin/thunderstralloc-contract";
   };
 }
