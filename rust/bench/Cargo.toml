@@ -1,0 +1,11 @@
+[package]
+name = "thunderstralloc-bench"
+description = "Replays allocation traces through policies and native controls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thunderstralloc = { path = "../thunderstralloc" }

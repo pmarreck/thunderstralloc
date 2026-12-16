@@ -1,0 +1,242 @@
+//! Replays allocation traces through thunderstralloc policies and native
+//! controls on several worker threads, measuring each worker's CPU time.
+//!
+//! Usage: thunderstralloc-bench-zig cpu|memory WORKERS PASSES ROUND TRACE...
+//!
+//! `cpu` times PASSES passes after two warmup passes, with every worker
+//! released together. `memory` replays once per worker through a counting
+//! backing allocator, untimed, and reports peak held and idle capacity.
+//! Each row is one worker's result as CSV on standard output.
+
+const std = @import("std");
+const tsa = @import("thunderstralloc");
+
+const Allocator = std.mem.Allocator;
+const Atomic = std.atomic.Value;
+
+const Event = struct { slot: u16, units: u16 };
+
+const Kind = union(enum) { direct: Allocator, policy: tsa.Policy };
+
+const Subject = struct { name: []const u8, kind: Kind };
+
+const subjects = [_]Subject{
+    .{ .name = "smp", .kind = .{ .direct = std.heap.smp_allocator } },
+    .{ .name = "c", .kind = .{ .direct = std.heap.c_allocator } },
+    .{ .name = "native", .kind = .{ .policy = .native } },
+    .{ .name = "last_block", .kind = .{ .policy = .last_block } },
+    .{ .name = "pow1", .kind = .{ .policy = .pow1 } },
+    .{ .name = "pow64", .kind = .{ .policy = .pow64 } },
+    .{ .name = "powcap", .kind = .{ .policy = .powcap } },
+    .{ .name = "quarter64", .kind = .{ .policy = .quarter64 } },
+    .{ .name = "quartercap", .kind = .{ .policy = .quartercap } },
+    .{ .name = "fib64", .kind = .{ .policy = .fib64 } },
+    .{ .name = "hybrid", .kind = .{ .policy = .hybrid } },
+};
+
+fn threadCpuNs() u64 {
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.THREAD_CPUTIME_ID, &ts) != 0) @panic("thread CPU clock failed");
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
+/// Counts capacity held from the backing allocator, for memory mode.
+const Held = struct {
+    inner: Allocator,
+    live: Atomic(u64) = .init(0),
+    peak: Atomic(u64) = .init(0),
+
+    fn allocator(self: *Held) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = Allocator.noRemap, .free = free } };
+    }
+    fn add(self: *Held, n: u64) void {
+        const now = self.live.fetchAdd(n, .monotonic) + n;
+        _ = self.peak.fetchMax(now, .monotonic);
+    }
+    fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *Held = @ptrCast(@alignCast(ctx));
+        const p = self.inner.rawAlloc(len, a, ra) orelse return null;
+        self.add(len);
+        return p;
+    }
+    fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+        return false;
+    }
+    fn free(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        const self: *Held = @ptrCast(@alignCast(ctx));
+        self.inner.rawFree(m, a, ra);
+        _ = self.live.fetchSub(m.len, .monotonic);
+    }
+};
+
+const Live = struct { block: []u8, marker: u64 };
+
+fn stamp(b: []u8, marker: u64) void {
+    std.mem.writeInt(u64, b[0..8], marker, .little);
+    std.mem.writeInt(u64, b[b.len - 8 ..][0..8], marker, .little);
+}
+
+fn check(l: Live) void {
+    const b = l.block;
+    if (std.mem.readInt(u64, b[0..8], .little) != l.marker or
+        std.mem.readInt(u64, b[b.len - 8 ..][0..8], .little) != l.marker) @panic("block contents changed while live");
+}
+
+const Result = struct { cpu_ns: u64 = 0, stats: ?tsa.Stats = null };
+
+/// Replay `passes` timed passes after `warmup` untimed ones. Every live
+/// block carries a marker in its first and last 8 bytes, checked on release.
+fn replay(a: Allocator, cache: ?*tsa.Cache, events: []const Event, warmup: usize, passes: usize, start: *Atomic(u32), workers: u32) Result {
+    var before: tsa.Stats = .{};
+    var live: [2048]?Live = @splat(null);
+    var begin: u64 = 0;
+    for (0..warmup + passes) |pass| {
+        if (pass == warmup) {
+            _ = start.fetchAdd(1, .acq_rel);
+            while (start.load(.acquire) < workers) std.Thread.yield() catch {};
+            if (cache) |c| before = c.stats;
+            begin = threadCpuNs();
+        }
+        for (events, 0..) |e, i| {
+            const slot = &live[e.slot];
+            if (slot.*) |old| {
+                check(old);
+                a.rawFree(old.block, .@"16", 0);
+            }
+            const len = @as(usize, e.units) * 16;
+            const p = a.rawAlloc(len, .@"16", 0) orelse @panic("out of memory");
+            const marker = (@as(u64, pass) << 32) | (i + 1);
+            const b = p[0..len];
+            stamp(b, marker);
+            slot.* = .{ .block = b, .marker = marker };
+        }
+        for (&live) |*slot| if (slot.*) |old| {
+            check(old);
+            a.rawFree(old.block, .@"16", 0);
+            slot.* = null;
+        };
+    }
+    const cpu_ns = threadCpuNs() - begin;
+    const c = cache orelse return .{ .cpu_ns = cpu_ns };
+    var timed = c.stats;
+    timed.hits -= before.hits;
+    timed.misses -= before.misses;
+    timed.passthrough -= before.passthrough;
+    timed.released -= before.released;
+    return .{ .cpu_ns = cpu_ns, .stats = timed };
+}
+
+const Job = struct {
+    subject: Subject,
+    pool: ?*const tsa.Pool,
+    events: []const Event,
+    warmup: usize,
+    passes: usize,
+    start: *Atomic(u32),
+    workers: u32,
+    result: Result = .{},
+
+    fn run(job: *Job) void {
+        switch (job.subject.kind) {
+            .direct => |a| job.result = replay(a, null, job.events, job.warmup, job.passes, job.start, job.workers),
+            .policy => {
+                var cache = tsa.Cache.init(job.pool.?);
+                job.result = replay(cache.allocator(), &cache, job.events, job.warmup, job.passes, job.start, job.workers);
+                cache.deinit();
+            },
+        }
+    }
+};
+
+fn loadTrace(io: std.Io, gpa: Allocator, path: []const u8) ![]Event {
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20));
+    defer gpa.free(raw);
+    if (raw.len != 16384 * 4) return error.BadTrace;
+    const events = try gpa.alloc(Event, raw.len / 4);
+    for (events, 0..) |*e, i| {
+        e.* = .{
+            .slot = std.mem.readInt(u16, raw[i * 4 ..][0..2], .little),
+            .units = std.mem.readInt(u16, raw[i * 4 + 2 ..][0..2], .little),
+        };
+        if (e.slot >= 2048 or e.units < 1 or e.units > 1024) return error.BadTrace;
+    }
+    return events;
+}
+
+/// Peak bytes requested by live blocks, from the trace alone.
+fn requestedPeak(events: []const Event) u64 {
+    var sizes: [2048]u64 = @splat(0);
+    var now: u64 = 0;
+    var peak: u64 = 0;
+    for (events) |e| {
+        now = now - sizes[e.slot] + @as(u64, e.units) * 16;
+        sizes[e.slot] = @as(u64, e.units) * 16;
+        peak = @max(peak, now);
+    }
+    return peak;
+}
+
+fn traceName(path: []const u8) []const u8 {
+    const base = std.fs.path.basename(path);
+    return if (std.mem.endsWith(u8, base, ".bin")) base[0 .. base.len - 4] else base;
+}
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = std.heap.smp_allocator;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len < 6) {
+        std.debug.print("usage: thunderstralloc-bench-zig cpu|memory WORKERS PASSES ROUND TRACE...\n", .{});
+        std.process.exit(2);
+    }
+    const memory = std.mem.eql(u8, args[1], "memory");
+    if (!memory and !std.mem.eql(u8, args[1], "cpu")) return error.BadMode;
+    const workers = try std.fmt.parseInt(u32, args[2], 10);
+    const passes = try std.fmt.parseInt(usize, args[3], 10);
+    const round = try std.fmt.parseInt(usize, args[4], 10);
+    if (workers < 1 or workers > 64 or passes < 1) return error.BadArguments;
+
+    var buf: [8192]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(init.io, &buf);
+    const out = &stdout.interface;
+
+    for (args[5..], 0..) |path, t| {
+        const events = try loadTrace(init.io, gpa, path);
+        defer gpa.free(events);
+        // Rotate subject order across traces and rounds.
+        for (0..subjects.len) |j| {
+            const subject = subjects[(j * 5 + (round * 7 + t)) % subjects.len];
+            var held: Held = .{ .inner = std.heap.smp_allocator };
+            const backing = if (memory) held.allocator() else std.heap.smp_allocator;
+            var pool_storage: tsa.Pool = undefined;
+            const pool: ?*const tsa.Pool = switch (subject.kind) {
+                .direct => null,
+                .policy => |p| blk: {
+                    pool_storage = try tsa.Pool.init(backing, p);
+                    break :blk &pool_storage;
+                },
+            };
+            if (memory and pool == null) continue; // direct controls hold nothing idle
+            var start: Atomic(u32) = .init(0);
+            const n = if (memory) 1 else workers;
+            const jobs = try gpa.alloc(Job, n);
+            defer gpa.free(jobs);
+            const threads = try gpa.alloc(std.Thread, n);
+            defer gpa.free(threads);
+            for (jobs, threads) |*job, *th| {
+                job.* = .{ .subject = subject, .pool = pool, .events = events, .warmup = if (memory) 0 else 2, .passes = if (memory) 1 else passes, .start = &start, .workers = n };
+                th.* = try std.Thread.spawn(.{}, Job.run, .{job});
+            }
+            for (threads) |th| th.join();
+            for (jobs, 0..) |job, w| {
+                const s = job.result.stats orelse tsa.Stats{};
+                if (memory) {
+                    try out.print("zig,{s},{s},{d},{d},{d},{d},{d},{d}\n", .{ traceName(path), subject.name, s.misses, s.peak_idle_bytes, s.idle_bytes, held.peak.load(.monotonic), held.live.load(.monotonic), requestedPeak(events) });
+                } else {
+                    try out.print("zig,{s},{s},{d},{d},{d},{d},{d},{d},{d}\n", .{ traceName(path), subject.name, round, workers, w, events.len * passes, job.result.cpu_ns, s.hits, s.misses });
+                }
+            }
+        }
+        try out.flush();
+    }
+    try out.flush();
+}

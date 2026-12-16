@@ -7,11 +7,25 @@ pub fn build(b: *std.Build) void {
     const optimize = b.option(std.lang.Optimize, "optimize", "Library optimization mode (default: fast)") orelse .fast;
     const test_optimize = b.option(std.lang.Optimize, "test-optimize", "Test optimization mode (default: safe)") orelse .safe;
 
-    _ = b.addModule("thunderstralloc", .{
+    const public = b.addModule("thunderstralloc", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+
+    // The benchmark is a separate consumer of the shipped (fast) module. It
+    // links libc for the c_allocator control and the thread CPU clock.
+    const bench = b.addExecutable(.{
+        .name = "thunderstralloc-bench-zig",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "thunderstralloc", .module = public }},
+        }),
+    });
+    b.installArtifact(bench);
     // The runner and its tests see only the public module, built for tests.
     const public_for_tests = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),

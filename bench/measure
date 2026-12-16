@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Measure every policy and native control on the fixture traces.
+#
+# Usage: bench/measure OUTPUT_DIR
+#
+# Writes cpu.csv (thread CPU time per worker, one and twelve workers, three
+# rounds), process.csv (twelve one-worker processes at once), memory.csv
+# (held and idle capacity, untimed) and host.txt. Linux runs are pinned
+# with taskset; set THUNDERSTRALLOC_CPUS to choose the CPU list. macOS has
+# no affinity control, which host.txt records as unenforced. Only CPU time
+# is reported: elapsed time is not a measurement here.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+export LC_ALL=C
+
+out=${1:?usage: bench/measure OUTPUT_DIR}
+mkdir -p "$out" || exit 1
+passes_one=48
+passes_many=12
+
+if [ "$(uname -s)" = Linux ]; then
+    (cd fixtures && sha256sum --quiet -c trace.sha256) || { echo "fixture hashes differ" >&2; exit 1; }
+else
+    (cd fixtures && shasum -a 256 --quiet -c trace.sha256) || { echo "fixture hashes differ" >&2; exit 1; }
+fi
+
+paths=$(nix build --no-link --print-out-paths .#zig .#rust) || exit 1
+zig_bench="$(sed -n 1p <<<"$paths")/bin/thunderstralloc-bench-zig"
+rust_bench="$(sed -n 2p <<<"$paths")/bin/thunderstralloc-bench"
+traces=(fixtures/traces/*.bin)
+
+cpus=()
+cpu_all=
+cpu_first=
+enforcement=unenforced
+if [ "$(uname -s)" = Linux ]; then
+    cpu_all=${THUNDERSTRALLOC_CPUS:-}
+    if [ -z "$cpu_all" ]; then
+        if [ "$(nproc)" -ge 28 ]; then cpu_all=16-27; else cpu_all=0-11; fi
+    fi
+    cpu_first=${cpu_all%%[-,]*}
+    cpus=(taskset -c)
+    enforcement="taskset; one worker on CPU $cpu_first, twelve workers on CPUs $cpu_all, process control on CPU $cpu_first onward"
+fi
+
+{
+    echo "revision: $(git rev-parse --short=7 HEAD)$(git diff --quiet HEAD || echo -dirty)"
+    echo "os: $(uname -s) $(uname -r)"
+    echo "arch: $(uname -m)"
+    if [ "$(uname -s)" = Linux ]; then
+        echo "cpu: $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+    else
+        echo "cpu: $(sysctl -n machdep.cpu.brand_string)"
+    fi
+    echo "affinity: $enforcement"
+    echo "passes: one worker $passes_one, twelve workers $passes_many per worker"
+    echo "toolchains: Zig 0.17.1 and Rust 1.99.1 from nixpkgs $(sed -n 's/.*"rev": "\([0-9a-f]*\)".*/\1/p' flake.lock | head -1)"
+} >"$out/host.txt"
+
+pinned() { # CPU-LIST COMMAND...
+    local list=$1
+    shift
+    if [ ${#cpus[@]} -gt 0 ]; then "${cpus[@]}" "$list" "$@"; else "$@"; fi
+}
+
+echo "language,trace,subject,round,workers,worker,ops,cpu_ns,hits,misses" >"$out/cpu.csv"
+for round in 0 1 2; do
+    for workers in 1 12; do
+        if [ "$workers" = 1 ]; then passes=$passes_one; list=$cpu_first; else passes=$passes_many; list=$cpu_all; fi
+        # Alternate which language runs first.
+        if [ $((round % 2)) = 0 ]; then order=("$zig_bench" "$rust_bench"); else order=("$rust_bench" "$zig_bench"); fi
+        for exe in "${order[@]}"; do
+            pinned "$list" "$exe" cpu "$workers" "$passes" "$round" "${traces[@]}" >>"$out/cpu.csv" || exit 1
+        done
+        echo "round $round, $workers worker(s) done" >&2
+    done
+done
+
+# Independent processes: twelve one-worker processes started together, on
+# the traces where threads and processes diverged in the feasibility study.
+echo "process,language,trace,subject,round,workers,worker,ops,cpu_ns,hits,misses" >"$out/process.csv"
+control=(fixtures/traces/uniform-*.bin fixtures/traces/phase-*.bin)
+for round in 0 1 2; do
+    for exe in "$zig_bench" "$rust_bench"; do
+        pids=()
+        for i in $(seq 0 11); do
+            cpu=
+            [ -n "$cpu_first" ] && cpu=$((cpu_first + i))
+            # One write per line keeps concurrent appends whole.
+            (pinned "$cpu" "$exe" cpu 1 "$passes_many" "$round" "${control[@]}" |
+                awk -v id="$i" '{ print id "," $0; fflush() }' >>"$out/process.csv") &
+            pids+=("$!")
+        done
+        for pid in "${pids[@]}"; do wait "$pid" || exit 1; done
+    done
+done
+
+echo "language,trace,subject,misses,peak_idle_bytes,idle_bytes,peak_held_bytes,residual_bytes,requested_peak_bytes" >"$out/memory.csv"
+for exe in "$zig_bench" "$rust_bench"; do
+    "$exe" memory 1 1 0 "${traces[@]}" >>"$out/memory.csv" || exit 1
+done
+echo "wrote $out" >&2

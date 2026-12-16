@@ -7,6 +7,13 @@ name = "thunderstralloc"
 version = "0.1.0"
 
 [[package]]
+name = "thunderstralloc-bench"
+version = "0.1.0"
+dependencies = [
+ "thunderstralloc",
+]
+
+[[package]]
 name = "thunderstralloc-contract"
 version = "0.1.0"
 dependencies = [
