@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Run with the packaged Rust benchmark and the exported test recording.
+set -uo pipefail
+lua=$1 bench=$2 trace=$3
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+fail() { echo "threadcached advisor: $*" >&2; cat "$scratch/err" >&2; exit 1; }
+advise() {
+    "$lua" advisor/advise --bench "$bench" --rounds 3 --passes 1 "$@" > "$scratch/out" 2> "$scratch/err"
+}
+reject() {
+    local reason=$1
+    shift
+    if advise "$@"; then fail "accepted invalid arguments"; fi
+    grep -Fq "$reason" "$scratch/err" && [ ! -s "$scratch/out" ] || fail "expected $reason"
+}
+
+advise --help || fail "no help"
+grep -q -- '--rust-path' "$scratch/out" || fail "missing option in help"
+advise --about || fail "no about"
+grep -q 'Thunderstralloc' "$scratch/out" || fail "missing program name"
+reject "expected direct or threadcached" --rust-path typo "$trace"
+reject "requires --lang rust" --rust-path threadcached --lang zig "$trace"
+reject "requires --native system" --native c --rust-path threadcached "$trace"
+
+# The TSA1 summary and actual lane IDs must both describe one thread.
+"$lua" - "$trace" "$scratch" <<'LUA' || fail "could not prepare multithreaded inputs"
+local data = assert(io.open(arg[1], "rb")):read("a")
+local function change(name, offset, value)
+  local f = assert(io.open(arg[2] .. "/" .. name, "wb"))
+  assert(f:write(data:sub(1, offset), string.char(value), data:sub(offset + 2)))
+  assert(f:close())
+end
+change("threads", 24 + 11 * 8, 2)
+local header = data:byte(9) + 256 * data:byte(10)
+change("lane", header + 1, 1)
+LUA
+for bad in "$scratch/threads" "$scratch/lane"; do
+    reject "single recorded thread" --rust-path threadcached "$bad"
+    reject "single recorded thread" "$trace" --validate "$bad" --rust-path threadcached
+done
+
+advise --rust-path direct "$trace" || fail "explicit direct"
+grep -q 'direct Cache' "$scratch/out" || fail "wrong direct mode"
+for mode in split validate; do
+    extra=(--split 0.6)
+    if [ "$mode" = validate ]; then extra=(--validate "$trace"); fi
+    advise "$trace" --rust-path threadcached "${extra[@]}" --program-cpu-ms 1000 || fail "$mode"
+    grep -q '^Replay: rust.*ThreadCached' "$scratch/out" || fail "wrong replay path"
+    if grep -q 'direct Cache' "$scratch/out"; then fail "misleading direct path"; fi
+    grep -Eq '^Outcome: (recommend|stay-native|abstain)' "$scratch/out" || fail "no decision"
+    grep -q '^Recording cost on this host' "$scratch/out" || fail "no recording control"
+    for policy in native last_block pow1 pow64 powcap quarter64 quartercap fib64 hybrid; do
+        [ "$(grep -Ec "^  $policy +median " "$scratch/out")" = 1 ] || fail "missing or duplicate $policy"
+    done
+    grep -Eq '^  quarter64 .*peak idle [1-9]' "$scratch/out" || fail "no idle capacity"
+done
+echo "ThreadCached advisor checks passed"

@@ -3,6 +3,7 @@
 package.path = "advisor/?.lua;" .. package.path
 local tsa1 = require("tsa1")
 local decide = require("decide")
+local threadcached = require("threadcached")
 
 local failures, ran = 0, 0
 local function test(name, f)
@@ -143,6 +144,25 @@ test("concatenated programs keep both parts", function()
   eq(c.slots, 2, "slots")
   eq(c.threads, 2, "threads")
   eq(c.ops[2].size, 16, "second program follows the first")
+end)
+
+test("ThreadCached measurements distinguish pass-through from a bypass", function()
+  local function sample(s)
+    return threadcached.sample("threadcached-v1," .. s, "native", 10, 4)
+  end
+  local cpu, held, idle = sample("native,10,30,4,12,0,0,9,0")
+  eq(cpu, 30)
+  eq(held, 12)
+  eq(idle, 0)
+  for _, bad in ipairs({
+    "native,10,30,4,12,0,0,0,0", -- no policy counters
+    "native,10,30,5,12,0,0,9,0", -- wrong held-out operations
+    "native,10,0,4,12,0,0,9,0", -- missing CPU
+    "powcap,10,30,4,12,1,1,7,16", -- wrong subject
+  }) do
+    assert(not pcall(sample, bad), "accepted " .. bad)
+  end
+  assert(not pcall(threadcached.sample, "threadcached-v1,system,10,30,4,12,8,0,0,0", "system", 10, 4))
 end)
 
 for name, f in pairs(decide.tests or {}) do test("decide: " .. name, f) end

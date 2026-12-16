@@ -12,6 +12,24 @@ pub fn direct_pool(policy: Policy) -> Pool<System> {
     Pool::new(System, policy).expect("policy")
 }
 
+/// Measure the allocator explicitly. The cache starts empty and belongs
+/// to this subject alone, including during the untimed warm-up.
+pub fn threadcached(
+    allocator: &'static ThreadCached,
+    p: &program::Program,
+    passes: usize,
+) -> Result<(program::Timing, Stats), &'static str> {
+    if p.threads != 1 {
+        return Err("a single recorded thread is required");
+    }
+    let timing = program::replay(&mut program::Global(allocator), p, passes, thread_cpu_ns);
+    let stats = allocator.thread_stats().ok_or("cache unavailable")?;
+    if stats.hits + stats.misses + stats.passthrough == 0 {
+        return Err("no requests reached the thread cache");
+    }
+    Ok((timing, stats))
+}
+
 fn direct<B: GlobalAlloc>(
     pool: &Pool<B>,
     p: &program::Program,
@@ -49,11 +67,7 @@ fn measure(
         "direct" => direct(&direct_pool(policy), p, passes),
         // Same type-erased backing as ThreadCached, without its TLS lookup.
         "shared" => direct(allocator.pool(), p, passes),
-        "threadcached" => {
-            let timing = global(allocator);
-            let stats = allocator.thread_stats().ok_or("cache unavailable")?;
-            (timing, stats)
-        }
+        "threadcached" => threadcached(allocator, p, passes)?,
         _ => return Err("expected system, legacy, direct, shared or threadcached"),
     })
 }

@@ -17,6 +17,7 @@ use thunderstralloc_record::{Config as RecordConfig, Recorded, Recorder};
 
 mod program;
 mod program_paths;
+mod thread_advisor;
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -385,20 +386,7 @@ fn program_mode(passes: usize, round: usize, path: &str) {
                 subject,
                 program::replay(&mut program::Global(&System), &p, passes, thread_cpu_ns),
             ),
-            Kind::Recording => {
-                let events = (2 * (passes + 1) * p.ops.len() + 1) as u64;
-                let recorder = Recorder::new(RecordConfig {
-                    max_events: events.min(1 << 31),
-                    max_live: p.slots as u64 + 64,
-                    ..RecordConfig::default()
-                })
-                .expect("recorder");
-                let recorded = Recorded::new(System, &recorder);
-                print(
-                    subject,
-                    program::replay(&mut program::Global(&recorded), &p, passes, thread_cpu_ns),
-                );
-            }
+            Kind::Recording => print(subject, thread_advisor::recorded(&p, passes)),
             Kind::Policy(policy) => {
                 let pool = program_paths::direct_pool(policy);
                 let mut caches = program::Caches((0..threads).map(|_| Cache::new(&pool)).collect());
@@ -433,6 +421,13 @@ fn main() {
     if a.get(1).is_some_and(|m| m == "program-path") {
         return program_paths::run(&a[2..]);
     }
+    if a.get(1).is_some_and(|m| m == "program-threadcached") {
+        if let Err(reason) = thread_advisor::run(&a[2..]) {
+            eprintln!("program-threadcached: {reason}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if a.get(1).is_some_and(|m| m == "record") {
         return record_mode(&a[2..]);
     }
@@ -448,6 +443,9 @@ fn main() {
         eprintln!("       thunderstralloc-bench record TRACE...");
         eprintln!("       thunderstralloc-bench program PASSES ROUND PROGRAM.tsr");
         eprintln!("       thunderstralloc-bench program-path PATH POLICY PASSES PROGRAM.tsr");
+        eprintln!(
+            "       thunderstralloc-bench program-threadcached list | SUBJECT PASSES PROGRAM.tsr"
+        );
         std::process::exit(2);
     }
     let memory = match a[1].as_str() {

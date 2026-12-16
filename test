@@ -96,6 +96,7 @@ echo "$zig_rec"
 echo "== advisor end to end"
 "$zig_out/bin/thunderstralloc-bench-zig" record --export "$scratch" fixtures/traces/uniform-211.bin >/dev/null || fail "export a recording"
 run_suite "Rust allocation paths" bash bench/rustfmt-paths --self-test "$luajit" "$rust_out/bin/thunderstralloc-bench" "$scratch/uniform-211.tsa"
+run_suite "ThreadCached advisor" bash advisor/test-threadcached "$luajit" "$rust_out/bin/thunderstralloc-bench" "$scratch/uniform-211.tsa"
 for lang in zig rust; do
     if [ "$lang" = zig ]; then bench="$zig_out/bin/thunderstralloc-bench-zig"; else bench="$rust_out/bin/thunderstralloc-bench"; fi
     report=$(timeout 600 "$luajit" advisor/advise --lang "$lang" --bench "$bench" --rounds 3 --passes 1 "$scratch/uniform-211.tsa") || fail "advise with $lang replay"

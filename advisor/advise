@@ -3,6 +3,7 @@
 -- or abstain. See advisor/README.md.
 --
 -- usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N]
+--                       [--rust-path direct|threadcached]
 --                       [--passes N] [--split FRACTION | --validate HELD_OUT.tsa]
 --                       [--bench PATH] [--program-cpu-ms MS [--min-saving PERCENT]]
 --                       TRACE.tsa
@@ -16,12 +17,26 @@ local dir = arg[0]:match("^(.*)/[^/]*$") or "."
 package.path = dir .. "/?.lua;" .. package.path
 local tsa1 = require("tsa1")
 local decide = require("decide")
+local threadcached = require("threadcached")
 
+local usage = [=[usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N]
+       [--rust-path direct|threadcached] [--passes N] [--split F | --validate HELD_OUT.tsa]
+       [--bench PATH] [--program-cpu-ms MS [--min-saving PERCENT]] TRACE.tsa
+
+Rust defaults to direct Cache calls. Choose threadcached for a Rust
+global allocator. It requires one recorded thread per input and System
+as the native control. Zig uses its own per-thread cache replay.]=]
+local function invalid(message)
+  io.stderr:write(message .. "\n")
+  os.exit(2)
+end
 local opts = { lang = "rust", rounds = 5, passes = 3, split = 0.5 }
 local i, trace_path = 1, nil
 while i <= #arg do
   local a = arg[i]
-  if a == "--lang" or a == "--native" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench"
+  if a == "--help" then print(usage); os.exit(0) end
+  if a == "--about" then print("Thunderstralloc allocation advisor for Zig and Rust"); os.exit(0) end
+  if a == "--lang" or a == "--native" or a == "--rust-path" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench"
     or a == "--program-cpu-ms" or a == "--min-saving" then
     opts[a:sub(3)] = assert(arg[i + 1], a .. " needs a value"); i = i + 2
   elseif a:sub(1, 2) == "--" then
@@ -30,11 +45,19 @@ while i <= #arg do
     trace_path = a; i = i + 1
   end
 end
-if not trace_path or (opts.lang ~= "zig" and opts.lang ~= "rust") then
-  io.stderr:write("usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N] [--passes N] [--split F | --validate HELD_OUT.tsa] [--bench PATH] [--program-cpu-ms MS [--min-saving PERCENT]] TRACE.tsa\n")
-  os.exit(2)
+if not trace_path or (opts.lang ~= "zig" and opts.lang ~= "rust") then invalid(usage) end
+local path = opts["rust-path"] or "direct"
+if opts["rust-path"] and opts.lang ~= "rust" then invalid("--rust-path requires --lang rust") end
+if path ~= "direct" and path ~= "threadcached" then invalid("expected direct or threadcached for --rust-path") end
+local global = path == "threadcached"
+if global and opts.native and opts.native ~= "system" then invalid("ThreadCached requires --native system") end
+for _, name in ipairs({"rounds", "passes"}) do
+  local value = tonumber(opts[name])
+  if not value or value < 1 or value % 1 ~= 0 then invalid("--" .. name .. " needs a positive integer") end
+  opts[name] = value
 end
-opts.rounds, opts.passes, opts.split = tonumber(opts.rounds), tonumber(opts.passes), tonumber(opts.split)
+opts.split = tonumber(opts.split)
+if not opts.split or opts.split <= 0 or opts.split >= 1 then invalid("--split must be between 0 and 1") end
 local program_cpu_ns = opts["program-cpu-ms"] and assert(tonumber(opts["program-cpu-ms"]), "--program-cpu-ms needs a number") * 1e6
 local min_saving = opts["min-saving"] and assert(tonumber(opts["min-saving"]), "--min-saving needs a number") / 100
 
@@ -42,8 +65,14 @@ local function load(path)
   local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
   local t, err = tsa1.parse(s)
   if not t then io.stderr:write(path .. ": " .. err .. "\n"); os.exit(1) end
+  if global and t.summary.threads ~= 1 then
+    invalid(path .. ": ThreadCached needs a single recorded thread")
+  end
   local merged, dropped = tsa1.merge(t)
   t.program, t.dropped = tsa1.program(merged), dropped
+  if global and t.program.threads ~= 1 then
+    invalid(path .. ": ThreadCached needs a single recorded thread")
+  end
   return t
 end
 
@@ -56,6 +85,7 @@ if opts.validate then
 else
   split = math.floor(p.n * opts.split)
 end
+if global and (split == 0 or split >= p.n) then invalid("ThreadCached needs two nonempty replay parts") end
 
 local program_path = os.tmpname()
 do
@@ -77,7 +107,7 @@ local function fail(msg)
   io.stderr:write(msg .. "\n")
   os.exit(1)
 end
-for round = 0, opts.rounds - 1 do
+local function direct_round(round)
   -- LuaJIT's popen close does not report the exit status, so the shell does.
   local h = assert(io.popen(("%q program %d %d %q; echo \"exit=$?\""):format(bench, opts.passes, round, program_path)))
   local status, count = nil, 0
@@ -100,6 +130,12 @@ for round = 0, opts.rounds - 1 do
   end
   h:close()
   if status ~= 0 or count == 0 then fail(("the benchmark failed in round %d (status %s, %d rows)"):format(round, tostring(status), count)) end
+end
+if global then
+  local ok, err = pcall(threadcached.replay, bench, program_path, opts, split, p.n, rows, memory, recording)
+  if not ok then fail(err) end
+else
+  for round = 0, opts.rounds - 1 do direct_round(round) end
 end
 os.remove(program_path)
 
@@ -136,7 +172,8 @@ table.sort(costs, function(a, b) return a.ns < b.ns end)
 
 local s = trace.summary
 print(("Trace: %s (%d allocations, %d threads, live peak %.0f KiB)"):format(trace_path, s.allocs, s.threads, s.peak_live_bytes / 1024))
-print(("Replay: %s, %d rounds of %d passes, %d operations, %s"):format(opts.lang, opts.rounds, opts.passes, p.n,
+local replay = global and "rust ThreadCached (--rust-path threadcached)" or opts.lang
+print(("Replay: %s, %d rounds of %d passes, %d operations, %s"):format(replay, opts.rounds, opts.passes, p.n,
   opts.validate and ("held-out run " .. opts.validate) or ("held-out last %.0f%%"):format((1 - opts.split) * 100)))
 if trace.dropped.unmatched + trace.dropped.cycles > 0 then
   print(("Merge: %d unmatched and %d impossible events dropped"):format(trace.dropped.unmatched, trace.dropped.cycles))
@@ -148,8 +185,9 @@ if result.saving then
     result.saving.program_ns / 1e6, result.saving.ns / 1e6, 100 * result.saving.fraction))
 end
 for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
-if opts.lang == "rust" then
-  print("  caveat: Rust replay measures direct Cache calls. Check ThreadCached separately before installing a global allocator.")
+if opts.lang == "rust" and not global then
+  local source = opts["rust-path"] and "--rust-path direct" or "default"
+  print("  caveat: Rust replay measures direct Cache calls (" .. source .. "). Use --rust-path threadcached to check ThreadCached.")
 end
 print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
 for _, c in ipairs(result.candidates) do
