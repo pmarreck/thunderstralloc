@@ -41,9 +41,9 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
     run_suite "$(basename "$exe")" "$exe"
     ran=$((ran + 1))
 done
-# Zig library, runner and recorder; Rust library, runner, benchmark, lifetime
-# and global tests; the C ABI consumer.
-[ "$ran" -ge 9 ] || fail "expected at least 9 test executables, ran $ran"
+# Zig library, runner, recorder and adapter; Rust library, runner, benchmark,
+# lifetime, global, adapter and adapter-global tests; the C ABI consumer.
+[ "$ran" -ge 12 ] || fail "expected at least 12 test executables, ran $ran"
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.
@@ -68,6 +68,19 @@ contract() {
 }
 contract "zig contract" "$zig_out/bin/thunderstralloc-contract-zig"
 contract "rust contract" "$rust_out/bin/thunderstralloc-contract"
+
+# Recording adapters: each replays the same traces through its adapter and
+# checks its counters against the trace itself; the two exports must then
+# be identical, byte for byte (each line carries a hash of one export).
+record_traces=(fixtures/traces/phase-211.bin fixtures/traces/log2048-211.bin fixtures/traces/uniform-211.bin)
+echo "== recording adapters"
+time {
+    zig_rec=$(timeout 600 "$zig_out/bin/thunderstralloc-bench-zig" record "${record_traces[@]}") || fail "zig record mode"
+    rust_rec=$(timeout 600 "$rust_out/bin/thunderstralloc-bench" record "${record_traces[@]}") || fail "rust record mode"
+}
+echo "$zig_rec"
+[ "$(grep -c . <<<"$zig_rec")" -eq "${#record_traces[@]}" ] || fail "zig record mode printed no line for some trace"
+[ "$zig_rec" = "$rust_rec" ] || { fail "zig and rust recordings differ"; diff <(echo "$zig_rec") <(echo "$rust_rec") >&2; }
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures failure(s)" >&2

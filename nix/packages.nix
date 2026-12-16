@@ -4,6 +4,33 @@ let
   version = "0.1.0";
   source = paths: lib.fileset.toSource { root = ../.; fileset = lib.fileset.unions paths; };
 
+  zigJobs = ''
+    export HOME="$TMPDIR"
+    export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
+    zig_jobs=()
+    if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
+  '';
+
+  # The recorder library and its header, alone: what applications link.
+  # Built for a baseline CPU so the archive runs wherever it is linked.
+  analysis = pkgs.stdenvNoCC.mkDerivation {
+    pname = "thunderstralloc-analysis";
+    inherit version;
+    src = source [ ../zig/build.zig ../zig/build.zig.zon ../zig/analysis ../include ../abi/check-layout ];
+    nativeBuildInputs = [ pkgs.zig_0_17 ];
+    dontConfigure = true;
+    dontInstall = true;
+    buildPhase = ''
+      runHook preBuild
+      ${zigJobs}
+      # The C header and the Zig structs behind it must agree field by field.
+      bash abi/check-layout include/thunderstralloc_analysis.h zig zig/analysis/recorder.zig
+      cd zig
+      zig build "''${zig_jobs[@]}" analysis -Dcpu=baseline --prefix "$out"
+      runHook postBuild
+    '';
+  };
+
   zig = pkgs.stdenvNoCC.mkDerivation {
     pname = "thunderstralloc-zig";
     inherit version;
@@ -13,13 +40,8 @@ let
     dontInstall = true;
     buildPhase = ''
       runHook preBuild
-      export HOME="$TMPDIR"
-      export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
-      zig_jobs=()
-      if [ "''${NIX_BUILD_CORES:-0}" -gt 0 ]; then zig_jobs=(-j"$NIX_BUILD_CORES"); fi
+      ${zigJobs}
       cd zig
-      # The C header and the Zig structs behind it must agree field by field.
-      bash analysis/check-layout ../include/thunderstralloc_analysis.h analysis/recorder.zig
       zig build "''${zig_jobs[@]}" install --prefix "$out"
       runHook postBuild
     '';
@@ -28,12 +50,15 @@ let
   rust = pkgs.stdenv.mkDerivation {
     pname = "thunderstralloc-rust";
     inherit version;
-    src = source [ ../rust ];
+    # The recording crate links the packaged recorder; it never sees its source.
+    src = source [ ../rust ../include ../abi/check-layout ];
     nativeBuildInputs = [ pkgs.rustc pkgs.cargo pkgs.clippy pkgs.rustfmt ];
     dontConfigure = true;
+    THUNDERSTRALLOC_ANALYSIS_LIB = "${analysis}/lib";
     buildPhase = ''
       runHook preBuild
       export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo" CARGO_TARGET_DIR="$TMPDIR/target"
+      bash abi/check-layout include/thunderstralloc_analysis.h rust rust/record/src/ffi.rs
       cd rust
       cargo fmt --all --check
       cargo clippy --offline --frozen --release --all-targets -- \
@@ -49,7 +74,10 @@ let
       test -s executables
       while read -r exe; do
         name=$(basename "$exe")
-        install -m755 "$exe" "$out/libexec/thunderstralloc/rust-unit-''${name%-*}"
+        dest="$out/libexec/thunderstralloc/rust-unit-''${name%-*}"
+        # Two test targets with one name would silently replace each other.
+        if [ -e "$dest" ]; then echo "duplicate test executable name: $dest" >&2; exit 1; fi
+        install -m755 "$exe" "$dest"
       done < executables
       install -m755 "$CARGO_TARGET_DIR/release/thunderstralloc-contract" "$out/bin/"
       install -m755 "$CARGO_TARGET_DIR/release/thunderstralloc-bench" "$out/bin/"
@@ -58,7 +86,7 @@ let
   };
 
   # External consumers of the C ABI. Their sources are only abi/; the header
-  # and library come from the Zig package, as an application would get them.
+  # and library come from the analysis package, as an application gets them.
   abi = pkgs.stdenv.mkDerivation {
     pname = "thunderstralloc-abi";
     inherit version;
@@ -67,10 +95,10 @@ let
     buildPhase = ''
       runHook preBuild
       cd abi
-      lib=${zig}/lib/libthunderstralloc_analysis.a
+      lib=${analysis}/lib/libthunderstralloc_analysis.a
       # Every declared function must be exported and called here.
-      bash check-inventory ${zig}/include/thunderstralloc_analysis.h "$lib" analysis_consumer.c
-      $CC -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I${zig}/include \
+      bash check-inventory ${analysis}/include/thunderstralloc_analysis.h "$lib" analysis_consumer.c
+      $CC -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I${analysis}/include \
         analysis_consumer.c "$lib" -lpthread -o c-abi-analysis
       runHook postBuild
     '';
@@ -81,7 +109,7 @@ let
     '';
   };
 
-  all = pkgs.symlinkJoin { name = "thunderstralloc-${version}"; paths = [ zig rust abi ]; };
+  all = pkgs.symlinkJoin { name = "thunderstralloc-${version}"; paths = [ analysis zig rust abi ]; };
 
   runTests = name: drv: pkgs.runCommand "thunderstralloc-check-${name}" { } ''
     for t in ${drv}/libexec/thunderstralloc/*; do
@@ -98,7 +126,7 @@ let
     touch "$out"
   '';
 in {
-  inherit zig rust abi all;
+  inherit analysis zig rust abi all;
   checks = {
     c-abi = runTests "c-abi" abi;
     zig-unit = runTests "zig-unit" zig;

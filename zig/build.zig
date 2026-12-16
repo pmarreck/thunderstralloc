@@ -26,6 +26,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.installArtifact(bench);
+    const bench_module = bench.root_module;
     // The runner and its tests see only the public module, built for tests.
     const public_for_tests = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -88,8 +89,39 @@ pub fn build(b: *std.Build) void {
     });
     b.getInstallStep().dependOn(&b.addInstallArtifact(analysis_tests, libexec).step);
 
+    // Builds and installs only the recorder library and its header.
+    const analysis_step = b.step("analysis", "Install only the recorder library and header");
+    analysis_step.dependOn(&b.addInstallArtifact(analysis, .{}).step);
+
+    // The recording adapter reaches the recorder only through the C header
+    // and the static library, never the recorder's Zig source.
+    bench_module.addImport("thunderstralloc_record", recordModule(b, analysis, target, optimize));
+    const record_tests = b.addTest(.{
+        .name = "zig-unit-record",
+        .root_module = recordModule(b, analysis, target, test_optimize),
+    });
+    b.getInstallStep().dependOn(&b.addInstallArtifact(record_tests, libexec).step);
+
     const test_step = b.step("test", "Run Zig unit tests");
+    test_step.dependOn(&b.addRunArtifact(record_tests).step);
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     test_step.dependOn(&b.addRunArtifact(runner_tests).step);
     test_step.dependOn(&b.addRunArtifact(analysis_tests).step);
+}
+
+fn recordModule(b: *std.Build, analysis: *std.Build.Step.Compile, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {
+    const header = b.addTranslateC(.{
+        .root_source_file = b.path("../include/thunderstralloc_analysis.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    const module = b.createModule(.{
+        .root_source_file = b.path("record/recording.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "tsa_c", .module = header.createModule() }},
+    });
+    module.linkLibrary(analysis);
+    return module;
 }

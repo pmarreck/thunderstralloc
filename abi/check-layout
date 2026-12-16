@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Check that the C header's structs list the same fields, in the same order
-# and with the same types, as the Zig structs that implement them.
+# and with the same types, as a Zig or Rust mirror of them.
 #
-# usage: check-layout HEADER RECORDER_ZIG
+# usage: check-layout HEADER zig RECORDER_ZIG
+#        check-layout HEADER rust FFI_RS
 set -uo pipefail
-header=$1 zig=$2
+header=$1 lang=$2 source=$3
 status=0
 
 # C: "    uint64_t lifetimes[N];" -> "u64[] lifetimes"
@@ -19,25 +20,35 @@ c_fields() {
 
 # Zig: "    lifetimes: [n]u64 = ...," -> "u64[] lifetimes"
 zig_fields() {
-    sed -n "/^pub const $1 = extern struct {/,/^};/p" "$zig" |
+    sed -n "/^pub const $1 = extern struct {/,/^};/p" "$source" |
         sed -nE 's/^[[:space:]]+([a-z_]+):[[:space:]]*(\[[^]]*\])?(u[0-9]+).*/\3\2 \1/p' |
         sed -E 's/\[[^]]*\]/[]/'
 }
 
+# Rust: "    pub lifetimes: [u64; N]," -> "u64[] lifetimes"
+rust_fields() {
+    sed -n "/^pub struct $1 {/,/^}/p" "$source" |
+        sed -nE 's/^[[:space:]]+pub ([a-z_]+):[[:space:]]*(\[)?(u[0-9]+)(;[^]]*\])?,.*/\3\2 \1/p' |
+        sed -E 's/^(u[0-9]+)\[ /\1[] /'
+}
+
 compare() {
-    local c=$1 z=$2 a b
+    local c=$1 mirror=$2 a b
     a=$(c_fields "$c")
-    b=$(zig_fields "$z")
+    b=$("${lang}_fields" "$mirror")
     if [ -z "$a" ] || [ -z "$b" ]; then
-        echo "check-layout: could not read $c or $z" >&2
+        echo "check-layout: could not read $c or $lang $mirror" >&2
         status=1
     elif [ "$a" != "$b" ]; then
-        echo "check-layout: $c differs from $z" >&2
+        echo "check-layout: $c differs from $lang $mirror" >&2
         diff <(echo "$a") <(echo "$b") >&2
         status=1
     fi
 }
 
-compare tsa_config Config
-compare tsa_summary Summary
+case $lang in
+zig) compare tsa_config Config; compare tsa_summary Summary ;;
+rust) compare tsa_config Config; compare tsa_summary Summary ;;
+*) echo "usage: check-layout HEADER zig|rust SOURCE" >&2; exit 2 ;;
+esac
 exit "$status"

@@ -94,3 +94,47 @@ interface `include/thunderstralloc_analysis.h`; trace format
   dropped field all fail. It exists because the consumer's scenario gives
   some fields equal values, so a swap of those would pass the consumer.
 - The library's only undefined symbols are `memcpy` and `memset`.
+
+## Adapters
+
+- Rust: crate `thunderstralloc-record` (`rust/record`). `Recording<A>` is a
+  switchable global allocator over a `'static` recorder; `Recorded<'r, A>`
+  borrows its recorder, so the borrow checker keeps the recorder alive
+  for every thread using it. The crate declares the C functions and
+  mirrors the structs in `src/ffi.rs`; `abi/check-layout` compares them
+  with the header in the Rust package build. It links the packaged
+  library through `THUNDERSTRALLOC_ANALYSIS_LIB` and fails to build
+  without it rather than searching.
+- Zig: module `thunderstralloc_record` (`zig/record`) wraps any
+  `std.mem.Allocator`. It imports the header through translate-c and links
+  the library; it never imports the recorder's Zig source.
+- Order of recording: allocations after the allocator returns, releases
+  before the block goes back. A moved reallocation can let another thread
+  reuse the old address first; the recorder then matches the oldest live
+  entry for the address (test: "a moved block's old address reused before
+  the move is recorded"; mutant returning the newest match fails it).
+- Both adapters' tests check the same scenarios and the same expected
+  event bytes. In `./test`, both benchmarks replay three fixture traces
+  through their adapter, check allocations, releases and the live-byte
+  peak against values computed from the trace alone, and must print
+  identical export hashes.
+- `./test`'s executable count caught a collision while adding the crate:
+  its integration test was also named `global` and replaced the
+  ThreadCached global test in the package. The Rust package now refuses
+  duplicate test executable names.
+
+## Instrumentation cost before the concurrency redesign
+
+Thread CPU per release-and-allocate step, x86-64 Linux (pinned), seed 211,
+one round; the recording subject wraps the native allocator:
+
+| Trace | Zig smp, 1 | recording, 1 | Zig smp, 12 | recording, 12 | Rust System, 1 | recording, 1 | Rust System, 12 | recording, 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| phase | 17.3 | 78.8 | 88.7 | 17,485 | 58.6 | 96.2 | 77.9 | 13,623 |
+| log2048 | 17.3 | 76.9 | 70.6 | 18,281 | 34.4 | 78.7 | 38.8 | 13,749 |
+| uniform | 18.0 | 80.5 | 87.3 | 18,519 | 64.5 | 93.9 | 67.9 | 15,585 |
+
+One worker pays about 30 to 60 ns per step (two recorded events). Twelve
+workers pay 14 to 18 microseconds: every event takes the one spin lock, and
+waiting threads spin, which counts as CPU time. This violates the bounded
+overhead requirement; the recorder needs per-thread state.

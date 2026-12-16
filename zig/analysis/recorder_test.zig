@@ -203,3 +203,28 @@ test "null recorders are ignored" {
     var s: rec.Summary = undefined;
     try testing.expectEqual(@as(c_int, 2), tsa_recorder_summary(null, &s, @sizeOf(rec.Summary)));
 }
+
+test "a moved block's old address reused before the move is recorded" {
+    // Thread 1 reallocates X to Y. The allocator frees X inside realloc,
+    // and thread 2 allocates X and records it before thread 1 records the
+    // move. The move must still belong to thread 1's object.
+    const f = try Fixture.init(4, 16, 16);
+    defer f.deinit();
+    tsa_record_alloc(f.r, 1, addr(1), 32, 16); // object 0 at X
+    tsa_record_alloc(f.r, 2, addr(1), 48, 16); // object 1 at X, recorded first
+    tsa_record_realloc(f.r, 1, addr(1), 32, addr(2), 64, 16);
+    tsa_record_free(f.r, 2, addr(1), 48, 16);
+    tsa_record_free(f.r, 1, addr(2), 64, 16);
+    const s = try f.summary();
+    try testing.expectEqual(@as(u64, 0), s.unknown_frees);
+    try testing.expectEqual(@as(u64, 0), s.transfers);
+    try testing.expectEqual(@as(u64, 0), s.live_blocks);
+    var buf: [rec.Recorder.header_bytes + 5 * 12]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(@as(c_int, 0), tsa_recorder_export(f.r, &buf, buf.len, &written));
+    const events = buf[rec.Recorder.header_bytes..];
+    const objects = [_]u32{ 0, 1, 0, 1, 0 };
+    for (objects, 0..) |want, i| {
+        try testing.expectEqual(want, std.mem.readInt(u32, events[i * 12 + 4 ..][0..4], .little));
+    }
+}

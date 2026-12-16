@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["thunderstralloc", "contract", "bench"]
+members = ["thunderstralloc", "contract", "bench", "record"]
 
 [workspace.package]
 version = "0.1.0"

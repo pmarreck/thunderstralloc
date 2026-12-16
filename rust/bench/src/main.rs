@@ -13,6 +13,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use thunderstralloc::{BuddyStats, Cache, FibBuddy, Policy, Pool, Stats, ThreadCached};
+use thunderstralloc_record::{Config as RecordConfig, Recorded, Recorder};
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -29,12 +30,15 @@ enum Kind {
     /// cache policy, so the policy is held fixed while only the backing
     /// allocator changes.
     Buddy(Option<Policy>),
+    /// The system allocator with every operation recorded through the
+    /// analysis C interface: the instrumentation's cost.
+    Recording,
 }
 
 /// Region index 27: 514,229 units, about 7.8 MiB per worker.
 const BUDDY_TOP: u8 = 27;
 
-const SUBJECTS: [(&str, Kind); 14] = [
+const SUBJECTS: [(&str, Kind); 15] = [
     ("system", Kind::System),
     ("threadcached", Kind::ThreadCached),
     ("native", Kind::Policy(Policy::NATIVE)),
@@ -49,7 +53,20 @@ const SUBJECTS: [(&str, Kind); 14] = [
     ("buddy", Kind::Buddy(None)),
     ("buddy_quarter64", Kind::Buddy(Some(Policy::QUARTER64))),
     ("buddy_fib64", Kind::Buddy(Some(Policy::FIB64))),
+    ("recording", Kind::Recording),
 ];
+
+/// Subjects run in the order j * STRIDE + offset, which visits every
+/// subject once only when STRIDE and the subject count are coprime.
+const STRIDE: usize = 7;
+const _: () = assert!(
+    gcd(STRIDE, SUBJECTS.len()) == 1,
+    "pick a STRIDE coprime to the subject count"
+);
+
+const fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
 
 /// The whole-program front end, used explicitly rather than installed.
 static THREAD_CACHED: ThreadCached = ThreadCached::new(&System, Policy::QUARTER64);
@@ -268,10 +285,81 @@ fn requested_peak(events: &[Event]) -> u64 {
     peak
 }
 
+/// A recorder for `ops` replayed allocations (each also released) on `n`
+/// threads, so neither the log nor the live table can fill.
+fn recorder_for(ops: u64, n: u32) -> Recorder {
+    Recorder::new(RecordConfig {
+        max_threads: 64,
+        max_events: (2 * ops).max(1),
+        max_live: n as u64 * 2048 + 64,
+        ..RecordConfig::default()
+    })
+    .expect("recorder")
+}
+
+/// Every replayed operation must have been recorded and matched.
+fn check_recorded(recorder: &Recorder, ops: u64) {
+    let s = recorder.summary();
+    assert_eq!((s.allocs, s.frees), (ops, ops), "recorded operations");
+    assert_eq!(
+        (s.flags, s.unknown_frees, s.live_blocks),
+        (0, 0, 0),
+        "recorder state"
+    );
+}
+
+/// FNV-1a over the bytes.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Replay each trace once through the recording adapter over the system
+/// allocator and print a hash of the export, which must equal the Zig
+/// adapter's byte for byte, plus counters checked against the trace.
+fn record_mode(paths: &[String]) {
+    for path in paths {
+        let events = load(path);
+        let name = path.rsplit('/').next().unwrap().trim_end_matches(".bin");
+        let ops = events.len() as u64;
+        let recorder = recorder_for(ops, 1);
+        let start = AtomicU32::new(0);
+        replay(
+            &mut Direct(&Recorded::new(System, &recorder)),
+            &events,
+            0,
+            1,
+            &start,
+            1,
+        );
+        check_recorded(&recorder, ops);
+        let s = recorder.summary();
+        assert_eq!(
+            s.peak_live_bytes,
+            requested_peak(&events),
+            "peak live bytes"
+        );
+        let out = recorder.export();
+        println!(
+            "{name},{:016x},{},{},{},{}",
+            fnv1a(&out),
+            s.allocs,
+            s.peak_live_bytes,
+            s.peak_live_blocks,
+            s.events
+        );
+    }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.get(1).is_some_and(|m| m == "record") {
+        return record_mode(&a[2..]);
+    }
     if a.len() < 6 {
         eprintln!("usage: thunderstralloc-bench cpu|memory WORKERS PASSES ROUND TRACE...");
+        eprintln!("       thunderstralloc-bench record TRACE...");
         std::process::exit(2);
     }
     let memory = match a[1].as_str() {
@@ -290,7 +378,7 @@ fn main() {
         let name = path.rsplit('/').next().unwrap().trim_end_matches(".bin");
         for j in 0..SUBJECTS.len() {
             // Rotate subject order across traces and rounds.
-            let (subject, kind) = SUBJECTS[(j * 5 + round * 7 + t) % SUBJECTS.len()];
+            let (subject, kind) = SUBJECTS[(j * STRIDE + round * 7 + t) % SUBJECTS.len()];
             if only.as_deref().is_some_and(|name| name != subject) {
                 continue;
             }
@@ -312,10 +400,14 @@ fn main() {
             let n = if memory { 1 } else { workers };
             let start = AtomicU32::new(0);
             let (warmup, timed) = if memory { (0, 1) } else { (2, passes) };
+            // Sized so nothing overflows: every operation is logged.
+            let ops = n as u64 * (warmup + timed) as u64 * events.len() as u64;
+            let recorder = matches!(kind, Kind::Recording).then(|| recorder_for(ops, n));
+            let recorded = recorder.as_ref().map(|r| Recorded::new(System, r));
             let results: Vec<(u64, Option<Stats>, Option<BuddyStats>)> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..n)
                     .map(|_| {
-                        let (pool, events, start) = (&pool, &events, &start);
+                        let (pool, events, start, recorded) = (&pool, &events, &start, &recorded);
                         s.spawn(move || {
                             let (cpu, stats) = match kind {
                                 Kind::System => {
@@ -331,6 +423,10 @@ fn main() {
                                 ),
                                 Kind::Policy(_) => {
                                     replay(&mut Cache::new(pool), events, warmup, timed, start, n)
+                                }
+                                Kind::Recording => {
+                                    let recorded = recorded.as_ref().expect("recorder");
+                                    replay(&mut Direct(recorded), events, warmup, timed, start, n)
                                 }
                                 Kind::Buddy(p) => {
                                     let region = FibBuddy::new(System, BUDDY_TOP).expect("region");
@@ -363,6 +459,9 @@ fn main() {
                     .collect();
                 handles.into_iter().map(|h| h.join().unwrap()).collect()
             });
+            if let Some(r) = &recorder {
+                check_recorded(r, ops);
+            }
             for (w, (cpu, stats, buddy)) in results.into_iter().enumerate() {
                 let s = stats.unwrap_or_default();
                 let (mut peak_held, mut residual) =

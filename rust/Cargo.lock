@@ -11,6 +11,7 @@ name = "thunderstralloc-bench"
 version = "0.1.0"
 dependencies = [
  "thunderstralloc",
+ "thunderstralloc-record",
 ]
 
 [[package]]
@@ -19,3 +20,7 @@ version = "0.1.0"
 dependencies = [
  "thunderstralloc",
 ]
+
+[[package]]
+name = "thunderstralloc-record"
+version = "0.1.0"

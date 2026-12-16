@@ -162,6 +162,11 @@ pub const Recorder = struct {
         return @intCast(h & (self.table.len - 1));
     }
 
+    /// The oldest live entry for `key`. Linear probing places a later
+    /// entry with the same key after an earlier one, since no empty slot
+    /// lies between an entry and its home, and backward-shift deletion
+    /// keeps that order; so the first match is the oldest. See the header
+    /// for why two live entries can share an address.
     fn find(self: *const Recorder, key: usize) ?usize {
         var i = self.slot(key);
         while (self.table[i].key != 0) : (i = (i + 1) & (self.table.len - 1)) {

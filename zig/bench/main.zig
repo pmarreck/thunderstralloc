@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const tsa = @import("thunderstralloc");
+const record = @import("thunderstralloc_record");
 
 const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
@@ -19,7 +20,9 @@ const Event = struct { slot: u16, units: u16 };
 /// `buddy` runs each worker over its own Fibonacci buddy region: alone
 /// (null) or under a cache policy, so the policy is held fixed while only
 /// the backing allocator changes.
-const Kind = union(enum) { direct: Allocator, policy: tsa.Policy, buddy: ?tsa.Policy };
+/// `recording` forwards to an allocator and records every operation through
+/// the analysis C interface: the instrumentation's cost.
+const Kind = union(enum) { direct: Allocator, policy: tsa.Policy, buddy: ?tsa.Policy, recording: Allocator };
 
 /// Region index 27: 514,229 units, about 7.8 MiB per worker.
 const buddy_top = 27;
@@ -41,7 +44,15 @@ const subjects = [_]Subject{
     .{ .name = "buddy", .kind = .{ .buddy = null } },
     .{ .name = "buddy_quarter64", .kind = .{ .buddy = .quarter64 } },
     .{ .name = "buddy_fib64", .kind = .{ .buddy = .fib64 } },
+    .{ .name = "recording", .kind = .{ .recording = std.heap.smp_allocator } },
 };
+
+/// Subjects run in the order j * stride + offset, which visits every
+/// subject once only when stride and the subject count are coprime.
+const stride = 7;
+comptime {
+    if (std.math.gcd(stride, subjects.len) != 1) @compileError("pick a stride coprime to the subject count");
+}
 
 fn threadCpuNs() u64 {
     var ts: std.c.timespec = undefined;
@@ -143,10 +154,16 @@ const Job = struct {
     passes: usize,
     start: *Atomic(u32),
     workers: u32,
+    recorder: ?*const record.Recorder = null,
     result: Result = .{},
 
     fn run(job: *Job) void {
         switch (job.subject.kind) {
+            .recording => |child| {
+                var recording: record.Recording = .init(child);
+                recording.start(job.recorder.?);
+                job.result = replay(recording.allocator(), null, job.events, job.warmup, job.passes, job.start, job.workers);
+            },
             .direct => |a| job.result = replay(a, null, job.events, job.warmup, job.passes, job.start, job.workers),
             .policy => {
                 var cache = tsa.Cache.init(job.pool.?);
@@ -203,11 +220,64 @@ fn traceName(path: []const u8) []const u8 {
     return if (std.mem.endsWith(u8, base, ".bin")) base[0 .. base.len - 4] else base;
 }
 
+/// A recorder for `ops` replayed allocations (each also released) on `n`
+/// threads, so neither the log nor the live table can fill. Its memory
+/// comes from the page allocator, never a recorded one.
+fn recorderFor(ops: u64, n: u32) !record.Recorder {
+    var config = record.default_config;
+    config.max_events = @max(2 * ops, 1);
+    config.max_live = @as(u64, n) * 2048 + 64;
+    return record.Recorder.init(std.heap.page_allocator, config);
+}
+
+/// Every replayed operation must have been recorded and matched.
+fn checkRecorded(r: *const record.Recorder, ops: u64) !void {
+    const s = r.summary();
+    if (s.allocs != ops or s.frees != ops) return error.RecordedOperations;
+    if (s.flags != 0 or s.unknown_frees != 0 or s.live_blocks != 0) return error.RecorderState;
+}
+
+fn fnv1a(bytes: []const u8) u64 {
+    var h: u64 = 0xcbf29ce484222325;
+    for (bytes) |b| h = (h ^ b) *% 0x100000001b3;
+    return h;
+}
+
+/// Replay each trace once through the recording adapter over SmpAllocator
+/// and print a hash of the export, which must equal the Rust adapter's byte
+/// for byte, plus counters checked against the trace.
+fn recordMode(io: std.Io, gpa: Allocator, paths: []const []const u8, out: *std.Io.Writer) !void {
+    for (paths) |path| {
+        const events = try loadTrace(io, gpa, path);
+        defer gpa.free(events);
+        var r = try recorderFor(events.len, 1);
+        defer r.deinit();
+        var recording: record.Recording = .init(std.heap.smp_allocator);
+        recording.start(&r);
+        var start: Atomic(u32) = .init(0);
+        _ = replay(recording.allocator(), null, events, 0, 1, &start, 1);
+        recording.stop();
+        try checkRecorded(&r, events.len);
+        const s = r.summary();
+        if (s.peak_live_bytes != requestedPeak(events)) return error.PeakLiveBytes;
+        const bytes = try r.exportAlloc(gpa);
+        defer gpa.free(bytes);
+        try out.print("{s},{x:0>16},{d},{d},{d},{d}\n", .{ traceName(path), fnv1a(bytes), s.allocs, s.peak_live_bytes, s.peak_live_blocks, s.events });
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "record")) {
+        var buf: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &buf);
+        try recordMode(init.io, gpa, args[2..], &stdout.interface);
+        return stdout.interface.flush();
+    }
     if (args.len < 6) {
         std.debug.print("usage: thunderstralloc-bench-zig cpu|memory WORKERS PASSES ROUND TRACE...\n", .{});
+        std.debug.print("       thunderstralloc-bench-zig record TRACE...\n", .{});
         std.process.exit(2);
     }
     const memory = std.mem.eql(u8, args[1], "memory");
@@ -228,30 +298,40 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(events);
         // Rotate subject order across traces and rounds.
         for (0..subjects.len) |j| {
-            const subject = subjects[(j * 5 + (round * 7 + t)) % subjects.len];
+            const subject = subjects[(j * stride + (round * 7 + t)) % subjects.len];
             if (only) |name| if (!std.mem.eql(u8, name, subject.name)) continue;
             var held: Held = .{ .inner = std.heap.smp_allocator };
             const backing = if (memory) held.allocator() else std.heap.smp_allocator;
             var pool_storage: tsa.Pool = undefined;
             const pool: ?*const tsa.Pool = switch (subject.kind) {
-                .direct, .buddy => null,
+                .direct, .buddy, .recording => null,
                 .policy => |p| blk: {
                     pool_storage = try tsa.Pool.init(backing, p);
                     break :blk &pool_storage;
                 },
             };
-            if (memory and subject.kind == .direct) continue; // direct controls hold nothing idle
+            switch (subject.kind) {
+                // Direct controls hold nothing idle.
+                .direct, .recording => if (memory) continue,
+                .policy, .buddy => {},
+            }
             var start: Atomic(u32) = .init(0);
             const n = if (memory) 1 else workers;
+            const warmup: usize = if (memory) 0 else 2;
+            const timed: usize = if (memory) 1 else passes;
+            const ops = @as(u64, n) * (warmup + timed) * events.len;
+            var recorder: ?record.Recorder = if (subject.kind == .recording) try recorderFor(ops, n) else null;
+            defer if (recorder) |*r| r.deinit();
             const jobs = try gpa.alloc(Job, n);
             defer gpa.free(jobs);
             const threads = try gpa.alloc(std.Thread, n);
             defer gpa.free(threads);
             for (jobs, threads) |*job, *th| {
-                job.* = .{ .subject = subject, .pool = pool, .events = events, .warmup = if (memory) 0 else 2, .passes = if (memory) 1 else passes, .start = &start, .workers = n };
+                job.* = .{ .subject = subject, .pool = pool, .events = events, .warmup = warmup, .passes = timed, .start = &start, .workers = n, .recorder = if (recorder) |*r| r else null };
                 th.* = try std.Thread.spawn(.{}, Job.run, .{job});
             }
             for (threads) |th| th.join();
+            if (recorder) |*r| try checkRecorded(r, ops);
             for (jobs, 0..) |job, w| {
                 const s = job.result.stats orelse tsa.Stats{};
                 var peak_held = held.peak.load(.monotonic);

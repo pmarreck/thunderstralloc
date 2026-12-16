@@ -53,7 +53,15 @@ size_t tsa_recorder_align(void);
 int tsa_recorder_init(const tsa_config *config, void *memory, size_t memory_len, tsa_recorder **out);
 
 /* `thread` is any token the caller uses to tell threads apart. Sizes are in
- * bytes and alignments are powers of two. */
+ * bytes and alignments are powers of two.
+ *
+ * Ordering: record an allocation after the allocator returns the block,
+ * and a release before handing the block back, so a live address is never
+ * recorded for two blocks. A reallocation that moves a block frees the old
+ * address before it can be recorded; if another thread allocates that
+ * address first, both entries are live for a moment. Releases and
+ * reallocations then match the oldest entry for the address, which is the
+ * one the reallocation refers to. */
 void tsa_record_alloc(tsa_recorder *r, uint64_t thread, const void *ptr, size_t size, size_t align);
 void tsa_record_free(tsa_recorder *r, uint64_t thread, const void *ptr, size_t size, size_t align);
 void tsa_record_realloc(tsa_recorder *r, uint64_t thread, const void *old_ptr, size_t old_size,

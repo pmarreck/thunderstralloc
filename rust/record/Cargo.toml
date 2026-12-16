@@ -1,0 +1,16 @@
+[package]
+name = "thunderstralloc-record"
+description = "Opt-in allocation recording for Rust programs through the thunderstralloc analysis C interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+links = "thunderstralloc_analysis"
+
+[dependencies]
+
+# Installs Recording as the program's global allocator, so it runs as its
+# own main.
+[[test]]
+name = "record_global"
+harness = false
