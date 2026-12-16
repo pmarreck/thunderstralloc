@@ -6,3 +6,6 @@ zig-out/
 target/
 /apps/recordings/
 /.private/
+
+# session handoff docs (skill: handoff)
+HANDOFF*
