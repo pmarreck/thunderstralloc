@@ -1,0 +1,12 @@
+.{
+    .name = .thunderstralloc,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .fingerprint = 0x55fa31624b0f9cdd,
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

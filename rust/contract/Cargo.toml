@@ -1,0 +1,11 @@
+[package]
+name = "thunderstralloc-contract"
+description = "Shared behavioral scenarios run against the public Rust API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+thunderstralloc = { path = "../thunderstralloc" }

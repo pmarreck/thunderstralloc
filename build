@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Build every package through Nix. The result link points at the outputs.
+cd "$(dirname "$0")" || exit 1
+exec nix build --print-build-logs .#default "$@"
