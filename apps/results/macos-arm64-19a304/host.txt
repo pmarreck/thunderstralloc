@@ -1,0 +1,4 @@
+commit: 19a304
+system: Darwin arm64
+affinity: unenforced
+rounds: 5, passes: 2

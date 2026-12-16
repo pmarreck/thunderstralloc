@@ -34,6 +34,15 @@ fi
 } >"$out/host.txt"
 
 failures=0
+# The CPU a workload spent without recording (median of apps/record's
+# runs), so the advisor can weigh a win against the whole program.
+# Only on the kind of host that measured it: CPU time does not transfer.
+program_cpu_ms() {
+    [ -f "$rec/cost.csv" ] && [ "$(cat "$rec/host.txt" 2>/dev/null)" = "$(uname -sm)" ] || return 0
+    awk -F, -v w="$1" '$1 == w { print $3 }' "$rec/cost.csv" | sort -n |
+        awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }'
+}
+
 # advise NAME LANG NATIVE CHOSEN HELD_OUT
 advise() {
     local name=$1 lang=$2 native=$3 chosen=$4 held=$5 bench
@@ -42,8 +51,11 @@ advise() {
         [ -f "$f" ] || { echo "apps/advise: missing $f" >&2; failures=$((failures + 1)); return; }
     done
     echo "== $name ($lang, native $native)"
+    local cpu whole=()
+    cpu=$(program_cpu_ms "$chosen")
+    [ -n "$cpu" ] && whole=(--program-cpu-ms "$cpu")
     if "${pin[@]}" "$luajit" advisor/advise --lang "$lang" --native "$native" --bench "$bench" \
-        --rounds "$rounds" --passes "$passes" --validate "$rec/$held.tsa" "$rec/$chosen.tsa" >"$out/$name.txt"; then
+        --rounds "$rounds" --passes "$passes" "${whole[@]}" --validate "$rec/$held.tsa" "$rec/$chosen.tsa" >"$out/$name.txt"; then
         cat "$out/$name.txt"
     else
         echo "apps/advise: $name failed" >&2

@@ -4,9 +4,12 @@
 --
 -- usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N]
 --                       [--passes N] [--split FRACTION | --validate HELD_OUT.tsa]
---                       [--bench PATH] TRACE.tsa
+--                       [--bench PATH] [--program-cpu-ms MS [--min-saving PERCENT]]
+--                       TRACE.tsa
 -- CONTROL is the allocator the program uses now: smp (default) or c for
--- Zig, system for Rust.
+-- Zig, system for Rust. MS is the CPU time the program spent in the
+-- recorded run without recording (apps/record measures it); with it, a
+-- win must save at least PERCENT (default 1) of that to be recommended.
 -- Without --bench, the benchmark comes from `nix build .#LANG`, so run it
 -- from the repository root.
 local dir = arg[0]:match("^(.*)/[^/]*$") or "."
@@ -18,7 +21,8 @@ local opts = { lang = "rust", rounds = 5, passes = 3, split = 0.5 }
 local i, trace_path = 1, nil
 while i <= #arg do
   local a = arg[i]
-  if a == "--lang" or a == "--native" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench" then
+  if a == "--lang" or a == "--native" or a == "--rounds" or a == "--passes" or a == "--split" or a == "--validate" or a == "--bench"
+    or a == "--program-cpu-ms" or a == "--min-saving" then
     opts[a:sub(3)] = assert(arg[i + 1], a .. " needs a value"); i = i + 2
   elseif a:sub(1, 2) == "--" then
     io.stderr:write("unknown option " .. a .. "\n"); os.exit(2)
@@ -27,10 +31,12 @@ while i <= #arg do
   end
 end
 if not trace_path or (opts.lang ~= "zig" and opts.lang ~= "rust") then
-  io.stderr:write("usage: advisor/advise [--lang zig|rust] [--rounds N] [--passes N] [--split F | --validate HELD_OUT.tsa] [--bench PATH] TRACE.tsa\n")
+  io.stderr:write("usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N] [--passes N] [--split F | --validate HELD_OUT.tsa] [--bench PATH] [--program-cpu-ms MS [--min-saving PERCENT]] TRACE.tsa\n")
   os.exit(2)
 end
 opts.rounds, opts.passes, opts.split = tonumber(opts.rounds), tonumber(opts.passes), tonumber(opts.split)
+local program_cpu_ns = opts["program-cpu-ms"] and assert(tonumber(opts["program-cpu-ms"]), "--program-cpu-ms needs a number") * 1e6
+local min_saving = opts["min-saving"] and assert(tonumber(opts["min-saving"]), "--min-saving needs a number") / 100
 
 local function load(path)
   local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
@@ -103,7 +109,10 @@ os.remove(program_path)
 local standard = { smp = true, c = true, system = true }
 local native = opts.native or (opts.lang == "zig" and "smp" or "system")
 if not standard[native] then fail("unknown native allocator " .. native) end
-local result = decide.decide({ summary = trace.summary, native = native, standard = standard, rows = rows, memory = memory })
+-- The program's CPU covers the whole recorded run, so the saving counts
+-- every operation of the chosen recording, whatever the split.
+local result = decide.decide({ summary = trace.summary, native = native, standard = standard, rows = rows, memory = memory,
+  ops = program_cpu_ns and trace.program.n, program_cpu_ns = program_cpu_ns, min_saving = min_saving })
 
 -- Recording cost on this host for this program: recording over native.
 local function per_op(list, subject)
@@ -134,6 +143,10 @@ if trace.dropped.unmatched + trace.dropped.cycles > 0 then
 end
 print(("Outcome: %s%s"):format(result.outcome, result.policy and result.outcome == "recommend" and (" " .. result.policy) or ""))
 for _, r in ipairs(result.reasons) do print("  " .. r) end
+if result.saving then
+  print(("  whole program: %.0f ms of CPU in the recorded run; an estimated %.0f ms (%.1f%%) saved, from the replay's per-operation costs"):format(
+    result.saving.program_ns / 1e6, result.saving.ns / 1e6, 100 * result.saving.fraction))
+end
 for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
 print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
 for _, c in ipairs(result.candidates) do

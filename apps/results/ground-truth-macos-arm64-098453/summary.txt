@@ -1,0 +1,4 @@
+# commit 098453 plus the ground-truth files staged, Darwin arm64 (M4 Max)
+# The run's CSV stayed on the Mac, which became unreachable; this is its printed summary.
+zig-tests   CPU: libc malloc 2.95 s, SmpAllocator 2.94 s (1.00 times cheaper); peak RSS 419712 against 394816 (0.94 times), medians of 5 runs
+zig-objcopy CPU: libc malloc 2.93 s, SmpAllocator 2.92 s (1.00 times cheaper); peak RSS 424496 against 397440 (0.94 times), medians of 5 runs

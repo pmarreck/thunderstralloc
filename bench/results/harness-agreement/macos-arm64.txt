@@ -1,0 +1,26 @@
+# macOS arm64 (M4 Max), commit ebe317, affinity unenforced; rows filtered to c, native, powcap and quarter64
+lang trace        subject     fixture program  program/fixture
+zig  log2048-211  c              0.22    0.19    0.84
+zig  log2048-211  native         0.92    0.79    0.86
+zig  log2048-211  powcap         0.99    0.75    0.76
+zig  log2048-211  quarter64      1.07    0.80    0.74
+zig  phase-211    c              0.25    0.24    0.96
+zig  phase-211    native         0.94    0.80    0.85
+zig  phase-211    powcap         0.82    0.69    0.84
+zig  phase-211    quarter64      1.22    0.94    0.77
+zig  uniform-211  c              0.19    0.18    0.95
+zig  uniform-211  native         0.88    0.74    0.84
+zig  uniform-211  powcap         0.95    0.73    0.77
+zig  uniform-211  quarter64      1.07    0.85    0.79
+zig  largest disagreement: program replay 0.74 times the fixture ratio
+rust log2048-211  native         0.88    0.90    1.02
+rust log2048-211  powcap         2.79    2.83    1.01
+rust log2048-211  quarter64      3.76    3.67    0.98
+rust phase-211    native         0.91    0.89    0.98
+rust phase-211    powcap         2.11    1.84    0.87
+rust phase-211    quarter64      4.78    4.09    0.86
+rust uniform-211  native         0.94    0.92    0.98
+rust uniform-211  powcap         3.89    3.70    0.95
+rust uniform-211  quarter64      5.29    4.63    0.88
+rust largest disagreement: program replay 0.84 times the fixture ratio
+

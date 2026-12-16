@@ -65,6 +65,8 @@ measure() {
 }
 
 export TSA_MAX_EVENTS=$((1 << 27)) TSA_MAX_LIVE=$((1 << 22))
+# CPU times hold only for the kind of host that measured them.
+uname -sm >"$out/host.txt"
 echo "workload,run,plain_cpu_ms,recorded_cpu_ms" >"$out/cost.csv"
 for name in "${workloads[@]}"; do
     for run in $(seq 1 "$runs"); do

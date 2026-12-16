@@ -1,0 +1,16 @@
+Trace: ../recordings/linux-amd64/ripgrep-nixpkgs.tsa (711250 allocations, 13 threads, live peak 8479 KiB)
+Replay: rust, 5 rounds of 2 passes, 1718728 operations, held-out run ../recordings/linux-amd64/ripgrep-zig.tsa
+Outcome: recommend powcap
+  powcap: 1.82 times cheaper per operation when chosen, 1.68 on held-out work
+  caveat: the run used 13 threads; the replay runs them on one, so contention inside the native allocator is not reproduced
+Candidates (native system; ratio above 1 is cheaper; idle budget 2120 KiB):
+  pow64       median 1.83 (rounds 1.77 to 1.84), peak idle 3002 KiB (over budget)
+  powcap      median 1.82 (rounds 1.78 to 1.87), peak idle 1741 KiB
+  quarter64   median 1.80 (rounds 1.74 to 1.84), peak idle 2936 KiB (over budget)
+  fib64       median 1.79 (rounds 1.77 to 1.83), peak idle 2734 KiB (over budget)
+  quartercap  median 1.79 (rounds 1.71 to 1.84), peak idle 1956 KiB
+  hybrid      median 1.66 (rounds 1.60 to 1.67), peak idle 2291 KiB (over budget)
+  pow1        median 1.13 (rounds 1.08 to 1.15), peak idle 416 KiB
+  last_block  median 1.04 (rounds 1.03 to 1.05), peak idle 208 KiB
+  native      median 1.00 (rounds 0.97 to 1.01), peak idle 0 KiB
+Recording cost on this host: 13.1 ns per operation over native (1.83 times), median of 5 rounds

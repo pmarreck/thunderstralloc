@@ -1,0 +1,17 @@
+Trace: ../recordings/linux-amd64/zig-tests.tsa (9541896 allocations, 64 threads, live peak 219737 KiB)
+Replay: zig, 5 rounds of 2 passes, 38399904 operations, held-out run ../recordings/linux-amd64/zig-objcopy.tsa
+Outcome: recommend smp
+  smp: switch the program to this standard allocator; 1.86 times cheaper per operation when chosen, 1.85 on held-out work
+  caveat: the run used 64 threads; the replay runs them on one, so contention inside the native allocator is not reproduced
+Candidates (native c; ratio above 1 is cheaper; idle budget 54934 KiB):
+  smp         median 1.86 (rounds 1.84 to 1.89), standard allocator, its own retention not measured
+  native      median 1.58 (rounds 1.54 to 1.59), peak idle 0 KiB
+  quartercap  median 1.57 (rounds 1.55 to 1.58), peak idle 9594 KiB
+  pow64       median 1.55 (rounds 1.53 to 1.59), peak idle 15830 KiB
+  powcap      median 1.55 (rounds 1.53 to 1.60), peak idle 7052 KiB
+  quarter64   median 1.55 (rounds 1.51 to 1.58), peak idle 32969 KiB
+  fib64       median 1.55 (rounds 1.50 to 1.58), peak idle 22924 KiB
+  hybrid      median 1.49 (rounds 1.46 to 1.50), peak idle 15962 KiB
+  pow1        median 1.36 (rounds 1.32 to 1.40), peak idle 2047 KiB
+  last_block  median 1.35 (rounds 1.33 to 1.36), peak idle 1024 KiB
+Recording cost on this host: 12.8 ns per operation over native (2.21 times), median of 5 rounds

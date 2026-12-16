@@ -13,6 +13,10 @@
 --   idle_budget = largest acceptable peak idle bytes (default a quarter of
 --                 the recorded live peak, at least 64 KiB),
 --   min_allocs, min_rounds = evidence thresholds (defaults 10000, 3),
+--   ops, program_cpu_ns = operations in the recorded run and the CPU the
+--                 program spent in that run, when known: a win is
+--                 recommended only if it saves at least min_saving (default
+--                 0.01) of the program's CPU,
 -- }
 -- Ratios are native CPU over policy CPU per operation, paired by round:
 -- above 1 means the policy is cheaper.
@@ -127,10 +131,33 @@ function M.decide(input)
   if held_out.median <= 1 + band then
     return finish("abstain", ("%s was chosen at %.2f but the held-out work gives %.2f"):format(best.subject, best.choose.median, held_out.median))
   end
-  if best.standard then
-    return finish("recommend", ("%s: switch the program to this standard allocator; %.2f times cheaper per operation when chosen, %.2f on held-out work"):format(best.subject, best.choose.median, held_out.median))
+  -- What the win is worth to the whole program: the per-operation saving
+  -- over every operation of the recorded run, against the CPU the program
+  -- spent. A faster allocator that saves nothing noticeable is not worth
+  -- a change of allocator and the memory it holds.
+  local share = ""
+  if input.ops and input.program_cpu_ns then
+    local function ns_per_op(subject)
+      local xs = {}
+      for _, c in pairs(by[subject].choose) do
+        if c.ops > 0 then xs[#xs + 1] = c.cpu / c.ops end
+      end
+      return median(xs)
+    end
+    local saved = (ns_per_op(input.native) - ns_per_op(best.subject)) * input.ops
+    local fraction = saved / input.program_cpu_ns
+    result.saving = { ns = saved, program_ns = input.program_cpu_ns, fraction = fraction }
+    local min_saving = input.min_saving or 0.01
+    if fraction < min_saving then
+      return finish("stay-native", ("%s is %.2f times cheaper per operation but would save an estimated %.1f%% of the program's CPU (%.0f of %.0f ms), below the %.0f%% that would justify a change"):format(
+        best.subject, best.choose.median, 100 * fraction, saved / 1e6, input.program_cpu_ns / 1e6, 100 * min_saving))
+    end
+    share = ("; an estimated %.1f%% of the program's CPU"):format(100 * fraction)
   end
-  return finish("recommend", ("%s: %.2f times cheaper per operation when chosen, %.2f on held-out work"):format(best.subject, best.choose.median, held_out.median))
+  if best.standard then
+    return finish("recommend", ("%s: switch the program to this standard allocator; %.2f times cheaper per operation when chosen, %.2f on held-out work%s"):format(best.subject, best.choose.median, held_out.median, share))
+  end
+  return finish("recommend", ("%s: %.2f times cheaper per operation when chosen, %.2f on held-out work%s"):format(best.subject, best.choose.median, held_out.median, share))
 end
 
 -- Tests on fixed measurements; run by advisor/test.lua.
@@ -163,6 +190,27 @@ M.tests["a standard allocator that beats every policy is recommended as one"] = 
   for _, c in ipairs(r.candidates) do
     check((c.subject == "smp") == (c.standard == true), c.subject .. " marked wrongly")
   end
+end
+
+M.tests["a win too small to matter to the whole program stays native"] = function()
+  -- 50 ns saved on each of 1000 operations is 50 us; the program spent
+  -- 10 ms of CPU, so the saving is 0.5%.
+  local r = M.decide({ summary = base, native = "system", ops = 1000, program_cpu_ns = 10e6, rows = rows_for({
+    system = { choose = { 100, 102, 98 }, validate = { 100, 101, 99 } },
+    quarter64 = { choose = { 50, 52, 49 }, validate = { 51, 50, 52 } },
+  }) })
+  check(r.outcome == "stay-native", "outcome " .. r.outcome)
+  check(r.reasons[1]:find("of the program's CPU", 1, true), "reason: " .. r.reasons[1])
+  check(math.abs(r.saving.fraction - 0.005) < 0.0005, "fraction " .. r.saving.fraction)
+end
+
+M.tests["a win that matters to the whole program is recommended with its share"] = function()
+  local r = M.decide({ summary = base, native = "system", ops = 1000, program_cpu_ns = 0.5e6, rows = rows_for({
+    system = { choose = { 100, 102, 98 }, validate = { 100, 101, 99 } },
+    quarter64 = { choose = { 50, 52, 49 }, validate = { 51, 50, 52 } },
+  }) })
+  check(r.outcome == "recommend", "outcome " .. r.outcome)
+  check(math.abs(r.saving.fraction - 0.1) < 0.01, "fraction " .. r.saving.fraction)
 end
 
 M.tests["a clear and confirmed win is recommended"] = function()

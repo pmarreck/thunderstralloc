@@ -1,0 +1,4 @@
+commit: 19a304
+system: Linux x86_64
+affinity: taskset CPU 16
+rounds: 5, passes: 2

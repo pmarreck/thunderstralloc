@@ -130,3 +130,56 @@ structural: Zig's `Pool` holds its backing as a type-erased `Allocator`, so
 a pass-through makes two indirect calls, where Rust's generic pool calls its
 backing directly. Mutation check: with every thread reported as the owner,
 "another thread's release bypasses the owner's idle blocks" fails.
+
+## Advisor results at ebe317
+
+After the standard-allocator, pass-through and replay-marker changes.
+Reports: `apps/results/{linux-amd64,macos-arm64}-ebe317/` (the 19a304
+reports are the same runs before the marker change).
+
+| Application | Linux x86-64 | macOS ARM64 |
+|---|---|---|
+| ripgrep (System) | recommend powcap: 1.31 chosen, 1.43 held out; 1.7 MiB idle | recommend quartercap: 1.68, 1.57; 1.9 MiB idle |
+| rustfmt (System) | recommend quartercap: 1.10, 1.09; 445 KiB idle | recommend powcap: 1.37, 1.43; 223 KiB idle |
+| Zig compiler (libc malloc) | switch to SmpAllocator: 1.11, 1.10 | switch to SmpAllocator: 1.86, 1.85 |
+
+powcap and quartercap trade places between runs and hosts; they are within
+noise of each other on both Rust applications, and either is a sound
+choice. For the Zig compiler the best policy trails SmpAllocator (Linux
+1.04 against 1.11; macOS 1.57 against 1.86), a margin inside the replay's
+harness sensitivity for Zig caches (up to 20% on Linux, 26% on macOS;
+`bench/results/harness-agreement/`). apps/ground-truth checks the
+recommendation against the compiler itself.
+
+## Ground truth: the Zig compiler with SmpAllocator
+
+`nix/ground-truth.nix` rebuilds the pinned Zig 0.17.1 compiler from source
+with one change: SmpAllocator where it used libc's malloc. `apps/ground-truth`
+runs the two recorded workloads with each build, alternating, five runs
+each; CPU is user plus system time of the whole process tree.
+
+| Host | Workload | CPU, libc malloc | CPU, SmpAllocator | Peak RSS, SmpAllocator |
+|---|---|---:|---:|---:|
+| Linux | zig-tests | 5.65 s | 5.86 s | 0.84 of libc's |
+| Linux | zig-objcopy | 5.69 s | 5.81 s | 0.83 |
+| macOS | zig-tests | 2.95 s | 2.94 s | 0.94 |
+| macOS | zig-objcopy | 2.93 s | 2.92 s | 0.94 |
+
+The advice to switch, 1.11 (Linux) and 1.86 (macOS) times cheaper per
+allocator operation, did not become a CPU saving: on Linux the program
+spent 2 to 4% more, all of it in the kernel (system time 0.93 to 1.34 s
+against 0.67 to 0.97 s), which the replay cannot see because it measures
+warm passes after a warm-up. Memory fell by 16 to 17% on Linux and 6% on
+macOS. On macOS the recording (made on Linux) may also not represent the
+workload: there the compiler may build through LLVM, whose allocations
+do not go through the Zig allocator. A check of that was cut short when
+the Mac became unreachable.
+
+Lesson, now in the decision rule: a per-operation ratio says nothing about
+the program unless allocation is a large part of its CPU. The Zig
+compiler's 19 million recorded operations at about 1.4 ns saved each come
+to about 0.5% of its 5.9 s, below run-to-run noise. Given the program's
+measured CPU (`--program-cpu-ms`, which apps/advise takes from
+apps/record), the advisor now stays native unless the estimated saving is
+at least 1% of the program's CPU (`--min-saving`), and it reports the
+estimate either way.

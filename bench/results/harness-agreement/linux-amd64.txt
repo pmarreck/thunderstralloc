@@ -1,3 +1,4 @@
+# Linux x86-64 (Threadripper 3990X), commit ebe317, pinned to one CPU; uptime at start:
  04:32:21 up 12 days, 12:41,  4 users,  load average: 28.76, 16.85, 14.17
 lang trace        subject     fixture program  program/fixture
 zig  log2048-211  c              0.50    0.47    0.95

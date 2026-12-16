@@ -1,0 +1,22 @@
+# commit 098453, Linux x86_64
+workload,build,run,user_s,system_s,max_rss
+zig-tests,stock,1,4.67,0.97,308816
+zig-tests,smp,1,4.78,1.34,265072
+zig-tests,smp,2,5.05,1.12,262080
+zig-tests,stock,2,4.65,0.85,306304
+zig-tests,stock,3,5.03,0.94,310688
+zig-tests,smp,3,4.91,0.95,261296
+zig-tests,smp,4,4.77,0.93,270200
+zig-tests,stock,4,4.91,0.74,318888
+zig-tests,stock,5,4.95,0.76,314928
+zig-tests,smp,5,4.75,1.08,255084
+zig-objcopy,stock,1,4.96,0.73,315152
+zig-objcopy,smp,1,4.92,0.82,289540
+zig-objcopy,smp,2,4.90,1.01,263564
+zig-objcopy,stock,2,5.05,0.79,321740
+zig-objcopy,stock,3,4.81,0.81,323312
+zig-objcopy,smp,3,4.89,0.92,269356
+zig-objcopy,smp,4,4.88,0.96,268888
+zig-objcopy,stock,4,5.00,0.78,323624
+zig-objcopy,stock,5,4.95,0.67,323784
+zig-objcopy,smp,5,4.82,0.96,284676
