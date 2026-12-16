@@ -43,8 +43,24 @@ fn threadCpuNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
-fn mark(slot: u32) u8 {
-    return @truncate(slot *% 31 +% 7);
+/// A slot's marker fills its block's first word, or its first byte when
+/// the block is shorter than a word. Programs usually write a pointer-sized
+/// field first. A one-byte marker made every allocator that keeps a free
+/// list in a block's first word pay a failed store-to-load forward when it
+/// reused the block, which real programs rarely cause.
+fn mark(slot: u32) u64 {
+    return @as(u64, slot) *% 0x9e3779b97f4a7c15 +% 7;
+}
+
+fn stamp(b: []u8, slot: u32) void {
+    if (b.len >= 8) std.mem.writeInt(u64, b[0..8], mark(slot), .little) else b[0] = @truncate(mark(slot));
+}
+
+/// Whether the first `len` bytes of `b` still hold the slot's marker (a
+/// word, or a byte when `len` is shorter than a word).
+fn marked(b: []const u8, len: usize, slot: u32) bool {
+    if (len >= 8) return std.mem.readInt(u64, b[0..8], .little) == mark(slot);
+    return b[0] == @as(u8, @truncate(mark(slot)));
 }
 
 /// Replay `p` once untimed, then `passes` times timed. A slot's block is
@@ -74,24 +90,28 @@ pub fn replay(gpa: Allocator, p: Program, allocators: []const Allocator, passes:
                     const q = a.rawAlloc(len, al, 0) orelse return error.OutOfMemory;
                     blocks[o.slot] = q[0..len];
                     aligns[o.slot] = al;
-                    q[0] = mark(o.slot);
+                    stamp(q[0..len], o.slot);
                 },
                 free_op => {
                     const b = blocks[o.slot];
-                    if (b[0] != mark(o.slot)) @panic("block contents changed while live");
+                    if (!marked(b, b.len, o.slot)) @panic("block contents changed while live");
                     a.rawFree(b, aligns[o.slot], 0);
                 },
                 else => {
                     const b = blocks[o.slot];
                     const al = aligns[o.slot];
-                    if (b[0] != mark(o.slot)) @panic("block contents changed while live");
+                    if (!marked(b, b.len, o.slot)) @panic("block contents changed while live");
                     const q = a.rawRemap(b, al, len, 0) orelse moved: {
                         const fresh = a.rawAlloc(len, al, 0) orelse return error.OutOfMemory;
                         @memcpy(fresh[0..@min(b.len, len)], b[0..@min(b.len, len)]);
                         a.rawFree(b, al, 0);
                         break :moved fresh;
                     };
+                    // The preserved prefix keeps the marker; then mark the
+                    // block for its new size.
+                    if (!marked(q[0..len], @min(b.len, len), o.slot)) @panic("reallocation lost the block's contents");
                     blocks[o.slot] = q[0..len];
+                    stamp(q[0..len], o.slot);
                 },
             }
         }

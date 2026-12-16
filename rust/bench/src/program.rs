@@ -152,8 +152,47 @@ pub struct Timing {
     pub validate: Part,
 }
 
-fn mark(slot: u32) -> u8 {
-    (slot.wrapping_mul(31).wrapping_add(7)) as u8
+/// A slot's marker fills its block's first word, or its first byte when
+/// the block is shorter than a word. Programs usually write a pointer-sized
+/// field first. A one-byte marker made every allocator that keeps a free
+/// list in a block's first word pay a failed store-to-load forward when it
+/// reused the block, which real programs rarely cause.
+fn mark(slot: u32) -> u64 {
+    u64::from(slot)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add(7)
+}
+
+/// Write the slot's marker into `b`.
+///
+/// # Safety
+/// `b` must be a live block of at least `len` bytes, and `len >= 1`.
+unsafe fn stamp(b: NonNull<u8>, len: usize, slot: u32) {
+    let m = mark(slot);
+    if len >= 8 {
+        // SAFETY: the block holds at least 8 bytes; it may be aligned to
+        // less than a word, hence the unaligned write.
+        unsafe { b.as_ptr().cast::<u64>().write_unaligned(m.to_le()) }
+    } else {
+        // SAFETY: the block holds at least one byte.
+        unsafe { *b.as_ptr() = m as u8 }
+    }
+}
+
+/// Whether the first `len` bytes of `b` still hold the slot's marker.
+///
+/// # Safety
+/// `b` must be a live block of at least `len` bytes, and `len >= 1`.
+unsafe fn marked(b: NonNull<u8>, len: usize, slot: u32) -> bool {
+    let m = mark(slot);
+    if len >= 8 {
+        // SAFETY: the block holds at least 8 bytes; it may be aligned to
+        // less than a word, hence the unaligned read.
+        u64::from_le(unsafe { b.as_ptr().cast::<u64>().read_unaligned() }) == m
+    } else {
+        // SAFETY: the block holds at least one byte.
+        (unsafe { *b.as_ptr() }) == m as u8
+    }
 }
 
 /// Replay `p` once untimed, then `passes` times timed. A slot's block is
@@ -161,10 +200,10 @@ fn mark(slot: u32) -> u8 {
 pub fn replay(s: &mut dyn Subject, p: &Program, passes: usize, clock: fn() -> u64) -> Timing {
     let mut live: Vec<Option<(NonNull<u8>, Layout)>> = vec![None; p.slots as usize];
     let mut t = Timing::default();
-    let check = |b: NonNull<u8>, slot: u32| {
-        // SAFETY: b is a live block of at least one byte, marked at allocation.
-        let first = unsafe { *b.as_ptr() };
-        assert_eq!(first, mark(slot), "block contents changed while live");
+    let check = |b: NonNull<u8>, len: usize, slot: u32| {
+        // SAFETY: b is a live block of len bytes, marked at allocation.
+        let intact = unsafe { marked(b, len, slot) };
+        assert!(intact, "block contents changed while live");
     };
     for pass in 0..=passes {
         let timed = pass > 0;
@@ -184,21 +223,28 @@ pub fn replay(s: &mut dyn Subject, p: &Program, passes: usize, clock: fn() -> u6
                 ALLOC => {
                     let l = Layout::from_size_align(size, 1 << o.align_log2).expect("layout");
                     let b = s.alloc(thread, l);
-                    // SAFETY: b is a fresh block of at least one byte.
-                    unsafe { *b.as_ptr() = mark(o.slot) };
+                    // SAFETY: b is a fresh block of size bytes, size >= 1.
+                    unsafe { stamp(b, size, o.slot) };
                     *slot = Some((b, l));
                 }
                 FREE => {
                     let (b, l) = slot.take().expect("release of an empty slot");
-                    check(b, o.slot);
+                    check(b, l.size(), o.slot);
                     // SAFETY: b came from s with l and is dropped here.
                     unsafe { s.free(thread, b, l) };
                 }
                 _ => {
                     let (b, l) = slot.take().expect("reallocation of an empty slot");
-                    check(b, o.slot);
+                    check(b, l.size(), o.slot);
                     // SAFETY: b came from s with l; only the result is kept.
                     let q = unsafe { s.realloc(thread, b, l, size) };
+                    // The preserved prefix keeps the marker; then mark the
+                    // block for its new size.
+                    // SAFETY: q is a live block of size bytes, size >= 1.
+                    let kept = unsafe { marked(q, l.size().min(size), o.slot) };
+                    assert!(kept, "reallocation lost the block's contents");
+                    // SAFETY: q is a live block of size bytes, size >= 1.
+                    unsafe { stamp(q, size, o.slot) };
                     *slot = Some((q, Layout::from_size_align(size, l.align()).expect("layout")));
                 }
             }

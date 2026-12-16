@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# How far the two replay harnesses disagree about the same work.
+#
+# usage: bench/harness-agreement [ROUNDS [PASSES [TRACE...]]]
+#
+# The fixture benchmark replays a fixture's release-and-allocate steps
+# directly. Program replay, which the advisor uses, replays a recording of
+# the same steps as separate operations. Each gives every subject's CPU per
+# operation as a ratio against the language's own control (SmpAllocator for
+# Zig, System for Rust; above 1 is cheaper). If the two ratios for one
+# subject differ by more than the advisor's noise band, the harness, not
+# the allocator, decides comparisons near 1.
+#
+# Defaults: 5 rounds of 48 passes over uniform-211, phase-211 and
+# log2048-211, one worker. CPU is each replay thread's own CPU time. On
+# Linux the replay is pinned to one CPU (PERFORMANCE_CPU, default 16);
+# elsewhere affinity is not enforced.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+rounds=${1:-5}
+passes=${2:-48}
+[ $# -gt 2 ] && shift 2 || set --
+traces=("$@")
+[ ${#traces[@]} -gt 0 ] || traces=(uniform-211 phase-211 log2048-211)
+
+zig="$(nix build --no-link --print-out-paths .#zig)/bin/thunderstralloc-bench-zig" || exit 1
+rust="$(nix build --no-link --print-out-paths .#rust)/bin/thunderstralloc-bench" || exit 1
+luajit="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit" || exit 1
+pin=()
+if [ "$(uname -s)" = Linux ] && command -v taskset >/dev/null; then
+    pin=(taskset -c "${PERFORMANCE_CPU:-16}")
+fi
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+for t in "${traces[@]}"; do
+    [ -f "fixtures/traces/$t.bin" ] || { echo "bench/harness-agreement: no fixture $t" >&2; exit 1; }
+    "$zig" record --export "$scratch" "fixtures/traces/$t.bin" >/dev/null || exit 1
+    # The whole recording is the part to choose on.
+    "$luajit" - "$scratch/$t.tsa" "$scratch/$t.tsr" <<'EOF' || exit 1
+package.path = "advisor/?.lua;" .. package.path
+local tsa1 = require("tsa1")
+local f = assert(io.open(arg[1], "rb"))
+local s = f:read("a")
+f:close()
+local p = tsa1.program(tsa1.merge(assert(tsa1.parse(s))))
+local out = assert(io.open(arg[2], "wb"))
+out:write(tsa1.encode(p, p.n))
+out:close()
+EOF
+done
+
+for round in $(seq 1 "$rounds"); do
+    for t in "${traces[@]}"; do
+        for bench in "$zig" "$rust"; do
+            "${pin[@]}" "$bench" cpu 1 "$passes" "$round" "fixtures/traces/$t.bin" >>"$scratch/fixture" || exit 1
+            "${pin[@]}" "$bench" program "$passes" "$round" "$scratch/$t.tsr" >>"$scratch/program" || exit 1
+        done
+    done
+done
+
+"$luajit" - "$scratch/fixture" "$scratch/program" <<'EOF'
+-- cost[harness][lang][trace][subject][round] = CPU ns per operation
+local cost = { fixture = {}, program = {} }
+local function put(h, lang, trace, subject, round, ops, cpu)
+  local t = cost[h]
+  t[lang] = t[lang] or {}
+  t[lang][trace] = t[lang][trace] or {}
+  t[lang][trace][subject] = t[lang][trace][subject] or {}
+  t[lang][trace][subject][tonumber(round)] = tonumber(cpu) / tonumber(ops)
+end
+for line in io.lines(arg[1]) do
+  local f = {}
+  for v in line:gmatch("[^,]+") do f[#f + 1] = v end
+  if #f >= 8 then put("fixture", f[1], f[2], f[3], f[4], f[7], f[8]) end
+end
+for line in io.lines(arg[2]) do
+  local f = {}
+  for v in line:gmatch("[^,]+") do f[#f + 1] = v end
+  if f[5] == "choose" then put("program", f[1], (f[2]:gsub("%.tsr$", "")), f[3], f[4], f[6], f[7]) end
+end
+local function median(xs)
+  table.sort(xs)
+  return xs[math.floor((#xs + 1) / 2)]
+end
+local function ratio(h, lang, trace, subject, native)
+  local r = {}
+  for round, v in pairs(cost[h][lang][trace][subject] or {}) do
+    local n = cost[h][lang][trace][native][round]
+    if n then r[#r + 1] = n / v end
+  end
+  if #r == 0 then return nil end
+  return median(r)
+end
+print("lang trace        subject     fixture program  program/fixture")
+for _, lang in ipairs({ "zig", "rust" }) do
+  local native = lang == "zig" and "smp" or "system"
+  local worst = 1
+  local traces = {}
+  for trace in pairs(cost.program[lang] or {}) do traces[#traces + 1] = trace end
+  table.sort(traces)
+  for _, trace in ipairs(traces) do
+    local subjects = {}
+    for subject in pairs(cost.program[lang][trace]) do
+      if subject ~= native and subject ~= "recording" and cost.fixture[lang][trace][subject] then subjects[#subjects + 1] = subject end
+    end
+    table.sort(subjects)
+    for _, subject in ipairs(subjects) do
+      local fx, pr = ratio("fixture", lang, trace, subject, native), ratio("program", lang, trace, subject, native)
+      if fx and pr then
+        local d = pr / fx
+        if math.abs(math.log(d)) > math.abs(math.log(worst)) then worst = d end
+        print(("%-4s %-12s %-11s %7.2f %7.2f  %6.2f"):format(lang, trace, subject, fx, pr, d))
+      end
+    end
+  end
+  print(("%-4s largest disagreement: program replay %.2f times the fixture ratio"):format(lang, worst))
+end
+EOF

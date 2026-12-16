@@ -260,3 +260,38 @@ benchmark and 1.1 more in program replay. Hit rates match, and neither
 touching both ends of each block nor hoisting the allocator out of the
 replay loop changed it. Near-1 Zig ratios therefore depend on what the
 replay does around each call; the large Rust gains hold in both.
+
+### Harness sensitivity, resolved in part (Linux, 19a3046 and after)
+
+`bench/harness-agreement` replays the same fixture steps through the
+fixture benchmark and through program replay and compares each subject's
+ratio against its language's control. Hardware counters on Zen 2 for Zig
+quarter64 against SmpAllocator on uniform-211, per fixture step:
+
+| | fixture smp | fixture quarter64 | program smp | program quarter64 |
+|---|---:|---:|---:|---:|
+| cycles, byte marker | 74.9 | 63.4 | 94.5 | 89.0 |
+| failed store-to-load forwards, byte marker | 0.57 | 0.78 | 0.08 | 2.68 |
+| cycles, word marker | | | 69.5 | 71.6 |
+| failed forwards, word marker | | | 0.42 | 0.18 |
+
+One cause was the replay itself: program replay marked each block with one
+byte, and the cache's free list keeps its link in the block's first word,
+so reusing a block made an 8-byte load overlap an in-flight 1-byte store.
+Both program replays now write a word (a byte only for blocks shorter than
+a word), as programs usually write a pointer-sized field first. The change
+moved SmpAllocator's cost too (94.5 to 69.5 cycles per step): what a replay
+writes into blocks changes allocator costs by up to a third, because
+allocators keep their metadata in freed blocks.
+
+The rest is not one mechanism. With word markers in both harnesses, and
+with the fixture harness's second stamp at the block's end removed as a
+control, program replay still rates every Zig caching policy 0.80 to 0.88
+of the fixture ratio, while the pass-through pool (0.99 to 1.01) and libc
+(0.90 to 0.95) agree. Rust mostly agrees (0.91 to 0.98) except on the phase
+trace (powcap 0.68, quarter64 1.11). Results: `bench/results/harness-agreement/`.
+
+Consequence: a Zig cache ratio from program replay can understate the
+cache by up to 20%; Rust ratios can err about 10% either way on
+phase-like work. Recommendations within those margins of the runner-up
+are not settled by replay alone; running the program itself is.
