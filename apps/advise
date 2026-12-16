@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Advise on each recorded application with this host's replays: choose on
+# one input, validate on a held-out input of the same kind.
+#
+# usage: apps/advise RECORDINGS_DIR OUT_DIR [ROUNDS] [PASSES]
+#
+# RECORDINGS_DIR comes from apps/record (on Linux; copy it to other hosts).
+# Writes one report per application to OUT_DIR and host.txt. The replay is
+# single-threaded; on Linux it is pinned to one CPU (PERFORMANCE_CPU,
+# default 16), elsewhere affinity is not enforced.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+rec=${1:?usage: apps/advise RECORDINGS_DIR OUT_DIR [ROUNDS] [PASSES]}
+out=${2:?usage: apps/advise RECORDINGS_DIR OUT_DIR [ROUNDS] [PASSES]}
+rounds=${3:-5}
+passes=${4:-2}
+mkdir -p "$out" || exit 1
+
+zig=$(nix build --no-link --print-out-paths .#zig) || exit 1
+rust=$(nix build --no-link --print-out-paths .#rust) || exit 1
+luajit="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit"
+pin=()
+if [ "$(uname -s)" = Linux ] && command -v taskset >/dev/null; then
+    pin=(taskset -c "${PERFORMANCE_CPU:-16}")
+    affinity="taskset CPU ${PERFORMANCE_CPU:-16}"
+else
+    affinity="unenforced"
+fi
+{
+    echo "commit: $(git rev-parse --short=6 HEAD)"
+    echo "system: $(uname -sm)"
+    echo "affinity: $affinity"
+    echo "rounds: $rounds, passes: $passes"
+} >"$out/host.txt"
+
+failures=0
+# advise NAME LANG NATIVE CHOSEN HELD_OUT
+advise() {
+    local name=$1 lang=$2 native=$3 chosen=$4 held=$5 bench
+    if [ "$lang" = zig ]; then bench="$zig/bin/thunderstralloc-bench-zig"; else bench="$rust/bin/thunderstralloc-bench"; fi
+    for f in "$rec/$chosen.tsa" "$rec/$held.tsa"; do
+        [ -f "$f" ] || { echo "apps/advise: missing $f" >&2; failures=$((failures + 1)); return; }
+    done
+    echo "== $name ($lang, native $native)"
+    if "${pin[@]}" "$luajit" advisor/advise --lang "$lang" --native "$native" --bench "$bench" \
+        --rounds "$rounds" --passes "$passes" --validate "$rec/$held.tsa" "$rec/$chosen.tsa" >"$out/$name.txt"; then
+        cat "$out/$name.txt"
+    else
+        echo "apps/advise: $name failed" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+# The applications use these allocators now: ripgrep and rustfmt the
+# System allocator (glibc malloc), the Zig compiler libc's malloc.
+advise ripgrep rust system ripgrep-nixpkgs ripgrep-zig
+advise rustfmt rust system rustfmt-core rustfmt-alloc
+advise zig-compiler zig c zig-tests zig-objcopy
+[ -f "$rec/cost.csv" ] && cp -- "$rec/cost.csv" "$out/recording-cost.csv"
+[ "$failures" -eq 0 ]
