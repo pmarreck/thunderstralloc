@@ -55,6 +55,18 @@ grep -Fxq 'No candidate met the CPU criterion.' "$dir/long-report"
 sed 's/^http,/accounts,/' "$dir/http" > "$dir/accounts"
 "$lua" apps/compare/report.lua "$dir/accounts" --redb >"$dir/db-report"
 grep -Fq '| accounts | 2 | quarter64 | jemalloc |' "$dir/db-report"
+sed 's/^accounts,/scans,/' "$dir/accounts" >"$dir/ranges"
+"$lua" apps/compare/report.lua "$dir/ranges" --redb-ranges >"$dir/scans"
+if "$lua" apps/compare/report.lua "$dir/accounts" --redb-ranges >"$dir/out" 2>"$dir/error"; then
+    echo "accepted point lookups as range scans" >&2; exit 1
+fi
+grep -Fxq '# In-memory redb with 16- and 64-row scans' "$dir/scans"
+for n in 1 2; do
+    mkdir "$dir/scans-$n"
+    "$lua" apps/compare/inputs.lua "$dir/scans-$n" accounts "$n" 0 --redb-ranges
+done
+test "$(grep -Ec '^262144 [1-9][0-9]+$' "$dir/scans-1/expected")" -eq 8
+test "$(grep -Ec '^1048576 [1-9][0-9]+$' "$dir/scans-2/expected")" -eq 8
 for count in 16384 524288; do
     input=1
     if [[ $count == 524288 ]]; then input=2; fi

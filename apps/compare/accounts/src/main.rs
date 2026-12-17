@@ -51,8 +51,10 @@ fn query(db: &Database, worker: u64, width: u64) -> (u64, u64) {
 fn main() {
     let width = match std::env::args().nth(1).as_deref() {
         Some("point") => 1,
+        Some("range16") => 16,
         Some("range") => 32,
-        _ => panic!("usage: accounts point|range"),
+        Some("range64") => 64,
+        _ => panic!("usage: accounts point|range16|range|range64"),
     };
     let db = populate();
     let db = &db;
@@ -65,4 +67,19 @@ fn main() {
             println!("{count} {sum}");
         }
     });
+}
+
+#[test]
+fn balances_match_the_direct_sum() {
+    let db = populate();
+    for width in [1, 16, 32, 64] {
+        let mut expected = 0;
+        for i in (0..131072).step_by(8) {
+            let key = i * 104729 % (100001 - width);
+            for offset in 0..width {
+                expected += ((key + offset) * 79 + 11) % 1_000_003;
+            }
+        }
+        assert_eq!(query(&db, 0, width), (16384 * width, expected));
+    }
 }

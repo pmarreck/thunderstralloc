@@ -48,6 +48,7 @@ elseif app == "accounts" then
   -- Sum the requested rows directly, without a database or transactions.
   local output = file("expected")
   local width = n == 1 and 1 or 32
+  if arg[5] == "--redb-ranges" then width = n == 1 and 16 or 64 end
   for worker=0,7 do
     local sum = 0
     for index=worker,131071,8 do

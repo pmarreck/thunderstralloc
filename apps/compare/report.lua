@@ -1,11 +1,15 @@
--- Usage: luajit apps/compare/report.lua samples.csv [--long-http|--redb]
+-- Usage: luajit apps/compare/report.lua samples.csv [--long-http|--redb|--redb-ranges]
 -- Keep the two input shapes separate. A low CPU median on a single
 -- shape cannot qualify an allocator, nor can mixing policies by input.
-local apps = {"jql","xan","http","arena","dust"}
 local mode = arg[2] or "--all"
-assert(not arg[3] and (mode == "--all" or mode == "--long-http" or mode == "--redb"))
-if mode == "--long-http" then apps = {"http"} end
-if mode == "--redb" then apps = {"accounts"} end
+local suites = {
+  ["--all"] = {"Whole-program allocator comparison", {"jql","xan","http","arena","dust"}},
+  ["--long-http"] = {"Static Web Server with 80,000 requests per process", {"http"}},
+  ["--redb"] = {"In-memory redb with eight concurrent readers", {"accounts"}},
+  ["--redb-ranges"] = {"In-memory redb with 16- and 64-row scans", {"scans"}},
+}
+assert(not arg[3] and suites[mode])
+local title, apps = unpack(suites[mode])
 local variants = {"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
 local order = {0,1,5,2,4,3}
 
@@ -59,13 +63,7 @@ local function paired(rows, control)
 end
 
 local function report(matrix)
-  if mode == "--long-http" then
-    print("# Static Web Server with 80,000 requests per process\n")
-  elseif mode == "--redb" then
-    print("# In-memory redb with eight concurrent readers\n")
-  else
-    print("# Whole-program allocator comparison\n")
-  end
+  print("# " .. title .. "\n")
   print([=[Median process CPU in milliseconds and median peak RSS in MiB over six
 rounds. Lower is better. Each row includes startup and shutdown.
 
