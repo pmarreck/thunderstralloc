@@ -44,7 +44,11 @@ its own retention is not measured.
   measurements from the replay host and check that the recording represents
   its workload. For example, Zig used different backends on Linux and macOS
   in the [application tests](../docs/plan_context/applications.md).
-- Otherwise recommend it, with both ratios and the estimated share.
+- Before recommending a cache on multithreaded work, check for
+  [reuse on the freeing thread](#worker-reuse). Otherwise a strong
+  timing result could reflect idle blocks from replay warmup.
+- Recommend the winner that passes these checks, with both ratios and
+  the estimated share when available.
 
 A run that used several threads carries a caveat: the replay runs them on
 one thread, so contention inside the native allocator is not reproduced.
@@ -53,6 +57,53 @@ warm-up, replay can miss page faults and memory mapping costs that
 the application pays at startup. Replayed ratios
 depend on the harness: Zig caching policies rate up to 20 to 26% lower in
 program replay than in the fixture benchmark (`bench/harness-agreement`).
+
+## Worker reuse
+
+For the highest-ranked cache within the memory budget, the advisor
+checks each multithreaded input separately. The first fraction below
+counts eligible requests that could use a previously freed block. The
+second counts eligible cross-thread releases that could supply a later
+request on the freeing thread. Both are **upper bounds**.
+
+```text
+  selection reuse upper bound for powcap: 16256/16384 eligible requests, 16256/16384 cross-thread releases could be reused
+  held-out reuse upper bound for powcap: 0/16384 eligible requests, 0/16384 cross-thread releases could be reused
+```
+
+Here the first input is a two-worker ring. Both workers allocate 64
+boxes before the first release. The held-out input has a dedicated
+consumer that never allocates. Even a convincing CPU win on these
+two inputs would produce `abstain`.
+
+The [analysis](reuse.lua) follows the order within each recorder lane.
+Each release can supply one later request in the same size class on
+that lane. Giving transferred blocks priority and ignoring evictions
+and capacity limits yields the largest possible number of matches.
+Actual cache hits can be lower. A high bound alone cannot earn a
+recommendation.
+
+- The built-in policies cache requests up to 16 KiB with alignment up
+  to 16 bytes. An in-class resize keeps its block. A resize across
+  classes requests the new block and releases the old one on the
+  resizing thread. These counts can differ from the recording's raw
+  cross-thread release count, which tracks the original object.
+- With `--split`, the second part preserves live allocations but starts
+  with no idle blocks. With `--validate`, the recordings are independent.
+  Neither warmup nor the cleanup releases added for replay can supply
+  matches.
+- If either part has eligible cross-thread releases and **zero possible
+  reuse overall**, the advisor withholds a cache recommendation. If only
+  local reuse is possible, it warns and keeps the CPU and memory checks.
+  The advisor also withholds cache recommendations when multithreaded
+  evidence is incomplete, recorder lanes were shared, the merge dropped
+  events or the held-out part contains only cleanup.
+- A prior `stay-native` or `abstain` decision stands. Standard allocator
+  alternatives remain eligible. The report names the cache it analyzed
+  even if a standard allocator wins.
+
+See the [ripgrep results](../docs/plan_context/worker-scaling.md#checking-worker-reuse-in-the-advisor)
+for a comparison across real inputs.
 
 ## Choosing a Rust allocation path
 
@@ -74,7 +125,8 @@ process for each policy and control in each round and rotates their order.
 Only the replayed operations use the allocator under test. Process startup,
 trace parsing and warm-up are outside the thread CPU measurements.
 Use `--validate` for a separate input or `--split` for two parts of one
-trace. A multithreaded trace on either side fails with a diagnostic.
+trace. A multithreaded trace on either side fails with a diagnostic,
+including a recording where multiple threads shared one lane.
 
 In the [rustfmt comparison](../docs/plan_context/applications.md#comparing-rust-allocation-paths),
 the decision for the same policy changed from `recommend` with direct
@@ -107,3 +159,9 @@ encoding, sample validation and decision rules. It also runs
 `advisor/test-threadcached` against a real export and the packaged Rust
 benchmark. It checks both split modes, all policies, the controls, and
 rejection of multithreaded inputs. The measured winner depends on the host.
+
+[Worker reuse tests](test-reuse.lua) hold CPU samples fixed while varying
+the release pattern, alignment, size, resize path and recording quality.
+Both native contract runners check the advisor's class boundaries for
+every cache preset. Both packaged replay tools also run the ring and
+one-way examples through the CLI.

@@ -1,0 +1,10 @@
+revision: r69-409f92
+commit: 409f92695c1d97c39a1ecf58cad58fe6d1e8398a
+base: 409f92695c1d97c39a1ecf58cad58fe6d1e8398a
+tracked files: clean
+system: Linux 6.18.66 x86_64, AMD Ryzen Threadripper 3990X 64-Core Processor
+affinity: CPU 16
+replay: direct Rust Cache against System, 5 rounds of 2 timed passes
+program CPU: 2546.75 ms, previously recorded median on the same host without tracing
+18a98e394ad6d2eaa1bfac2127ebb73a2e218dc9676ef7f3f8def171d3dfb4fd  ripgrep-nixpkgs.tsa
+061c7e5aeab8d120e5032817dfb67ead9bf5f8698ba0de5005a632dfb1be5e8e  ripgrep-zig.tsa

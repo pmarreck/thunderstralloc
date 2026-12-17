@@ -129,6 +129,39 @@ six on nixpkgs. Keep `System` for these searches. The earlier
 [whole-program estimate](applications.md#advisor-results-with-whole-program-estimates-linux-862d9f)
 put the potential CPU savings from `quartercap` at just 0.3% on Linux.
 
+## Checking worker reuse in the advisor
+
+The [advisor](../../advisor/README.md#worker-reuse) now checks the
+best eligible cache against both recorded inputs. At `r69-409f92`,
+a [Rust direct replay](../../apps/results/worker-reuse-linux-amd64-409f92/ripgrep.txt)
+of the same Linux recordings ranked `powcap` first within the idle
+budget. Here are the upper bounds on reuse with that policy.
+
+| Search | Eligible requests with a possible match | Eligible transfers with a possible match | Transfers with no possible match |
+|---|---:|---:|---:|
+| nixpkgs | 733,561 / 771,049 | 17,239 / 17,385 (99.2%) | 146 |
+| Zig library | 91,374 / 108,004 | 3,260 / 5,776 (56.4%) | 2,516 |
+
+Even with unlimited space for each size class, 2,516 eligible transfers
+on the Zig input could never supply a later allocation on the freeing
+thread. This count excludes requests that bypass the cache and accounts
+for resizes that change classes. The median CPU ratio on nixpkgs was
+1.32 across five rounds, ranging from 0.92 to 1.64. The advisor abstained
+because the cache lost a round. The [host record](../../apps/results/worker-reuse-linux-amd64-409f92/host.txt)
+includes trace hashes and the earlier whole-program CPU measurement.
+
+With the [Linux recordings](applications.md#recordings) available,
+run the comparison from the repository root. For new recordings, use
+the median uninstrumented CPU time in milliseconds from your own host.
+
+```sh
+lua="$(nix build --no-link --print-out-paths .#luajit)/bin/luajit"
+rec=apps/recordings/linux-amd64
+taskset -c 16 "$lua" advisor/advise --lang rust --rust-path direct \
+    --rounds 5 --passes 2 --program-cpu-ms 2546.75 \
+    --validate "$rec/ripgrep-zig.tsa" "$rec/ripgrep-nixpkgs.tsa"
+```
+
 ## Reproduce and check
 
 Run from the repository root with new output directories. On Linux

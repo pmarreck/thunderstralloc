@@ -88,6 +88,12 @@ See the [1–12 worker experiments](docs/plan_context/worker-scaling.md)
 for Zig and Rust, separate-process controls, raw data, peak memory
 and reproduction steps.
 
+The advisor now [checks reuse on the freeing thread](advisor/README.md#worker-reuse)
+before recommending a cache. In the [ripgrep replay](apps/results/worker-reuse-linux-amd64-409f92/ripgrep.txt),
+at most 99.2% of eligible cross-thread releases on nixpkgs and 56.4%
+on the held-out Zig tree had a matching later request with `powcap`.
+Actual hits depend on cache capacity and eviction.
+
 ### What happened in rustfmt
 
 **Measure the interface the program will actually use.** In a
