@@ -155,6 +155,7 @@ let
     ../apps/ground-truth-rustfmt
     ../apps/measurement-checks.bash
     ../apps/compare/test
+    ../apps/compare/run
     ../apps/compare/inputs.lua
     ../apps/compare/report.lua
     ../bench/rustfmt-paths

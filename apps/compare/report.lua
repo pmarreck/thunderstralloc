@@ -1,4 +1,4 @@
--- Usage: luajit apps/compare/report.lua samples.csv [--long-http|--redb|--redb-ranges]
+-- Usage: luajit apps/compare/report.lua samples.csv [--all|--long-http|--redb|--redb-ranges] [--no-thp]
 -- Keep the two input shapes separate. A low CPU median on a single
 -- shape cannot qualify an allocator, nor can mixing policies by input.
 local mode = arg[2] or "--all"
@@ -8,9 +8,11 @@ local suites = {
   ["--redb"] = {"In-memory redb with eight concurrent readers", {"accounts"}},
   ["--redb-ranges"] = {"In-memory redb with 16- and 64-row scans", {"scans"}},
 }
-assert(not arg[3] and suites[mode])
+local thp = arg[3] or "--default"
+assert(not arg[4] and suites[mode] and (thp == "--no-thp" or thp == "--default"))
 local title, apps = unpack(suites[mode])
 local variants = {"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
+if thp == "--no-thp" then variants[3] = "mimalloc-no-thp" end
 local order = {0,1,5,2,4,3}
 
 local function load_samples(file)
@@ -64,6 +66,9 @@ end
 
 local function report(matrix)
   print("# " .. title .. "\n")
+  if thp == "--no-thp" then
+    print("Only the mimalloc control runs with `MIMALLOC_ALLOW_THP=0`.\n")
+  end
   print([=[Median process CPU in milliseconds and median peak RSS in MiB over six
 rounds. Lower is better. Each row includes startup and shutdown.
 

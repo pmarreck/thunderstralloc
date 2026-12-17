@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# bash apps/compare/run NEW_RESULTS_DIRECTORY [--long-http|--redb|--redb-ranges]
+# bash apps/compare/run NEW_DIRECTORY [--all|--long-http|--redb|--redb-ranges] [--no-thp]
+# Parse the whole command before waiting for any long-running build.
+# A checkout update during the build must never splice two scripts.
+(
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
 export LC_ALL=C
 unset LD_PRELOAD DYLD_INSERT_LIBRARIES TSA_RECORD MALLOC_CONF _RJEM_MALLOC_CONF
 source apps/measurement-checks.bash
+revision=$(benchmark_provenance)
 out=${1:?expected a new output directory}
 mode=${2:---all}
 case "$mode" in
@@ -23,7 +27,13 @@ case "$mode" in
         requests=0 ;;
     *) echo "unknown experiment $mode" >&2; exit 2 ;;
 esac
-test "$#" -le 2
+test "$#" -le 3
+thp=${3:---default}
+if [[ $thp == --no-thp ]]; then
+    test "$(uname -s)" = Linux || { echo "THP controls require Linux" >&2; exit 2; }
+elif [[ $thp != --default ]]; then
+    echo "unknown mimalloc setting $thp" >&2; exit 2
+fi
 mkdir -p "$(dirname "$out")" .private/compare
 mkdir "$out"
 scratch=$(mktemp -d)
@@ -32,6 +42,7 @@ audit=$(mktemp .private/compare/children.XXXXXXXX)
 targets=(.#compare-measure .#luajit)
 for app in "${apps[@]}"; do targets+=(".#compare-$app"); done
 paths=$(nix build --no-link --print-out-paths "${targets[@]}")
+[[ $(benchmark_provenance) == "$revision" ]] || { echo "checkout changed during build" >&2; exit 1; }
 test "$(wc -l <<<"$paths")" -eq "${#targets[@]}"
 measure="$(sed -n 1p <<<"$paths")/bin/measure"
 lua="$(sed -n 2p <<<"$paths")/bin/luajit"
@@ -63,7 +74,7 @@ esac
 variants=(shipped system mimalloc jemalloc quarter64 powcap)
 order=(0 1 5 2 4 3)
 {
-    benchmark_provenance
+    echo "$revision"
     echo "system: $(uname -srm), $cpu"
     echo "affinity: $affinity"
     echo "CPU: wait4 user plus system microseconds, peak RSS in KiB"
@@ -75,6 +86,13 @@ order=(0 1 5 2 4 3)
         echo "HTTP: 8 connections, $requests requests each"
     fi
     echo "mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System"
+    if [[ $thp == --no-thp ]]; then
+        echo "mimalloc only: MIMALLOC_ALLOW_THP=0"
+    fi
+    for policy in enabled defrag; do
+        file=/sys/kernel/mm/transparent_hugepage/$policy
+        if [[ -r $file ]]; then echo "THP $policy: $(cat "$file")"; fi
+    done
 } > "$out/host.txt"
 echo 'application,input,round,position,allocator,user_us,system_us,rss_kib,sha256' > "$out/samples.csv"
 export HOME="$scratch" XDG_CONFIG_HOME="$scratch" NO_COLOR=1
@@ -120,6 +138,11 @@ for i in "${!apps[@]}"; do
                 v=${variants[(order[k]+round)%6]}
                 exe="$pkg/libexec/allocators/$v"
                 if [[ $v == shipped ]]; then exe="$shipped"; fi
+                unset MIMALLOC_ALLOW_THP
+                if [[ $v == mimalloc && $thp == --no-thp ]]; then
+                    export MIMALLOC_ALLOW_THP=0
+                    v=mimalloc-no-thp
+                fi
                 "${flags[@]}" ${pin[@]+"${pin[@]}"} "$exe" "${args[@]}" > "$dir/result" 2>"$dir/err" ||
                     { cat "$dir/err" >&2; exit 1; }
                 if [[ -s $dir/err ]]; then cat "$dir/err" >&2; exit 1; fi
@@ -138,4 +161,6 @@ for i in "${!apps[@]}"; do
         done
     done
 done
-"$lua" apps/compare/report.lua "$out/samples.csv" "$mode" > "$out/summary.md"
+[[ $(benchmark_provenance) == "$revision" ]] || { echo "checkout changed during measurement" >&2; exit 1; }
+"$lua" apps/compare/report.lua "$out/samples.csv" "$mode" "$thp" > "$out/summary.md"
+)

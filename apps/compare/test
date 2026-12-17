@@ -5,6 +5,23 @@ set -euo pipefail
 lua=$1 measure=$2
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
+# A build can span a checkout update. Simulate it inside a disposable
+# checkout, with neither real builds nor changes to the caller's files.
+mkdir -p "$dir/repo/apps/compare"
+cat apps/compare/run >"$dir/repo/apps/compare/run"
+cat >"$dir/repo/apps/measurement-checks.bash" <<'SH'
+benchmark_provenance() { cat revision; }
+nix() {
+    echo second > revision
+    printf '%8192s\n' 'invalid )' >apps/compare/run
+}
+SH
+echo first >"$dir/repo/revision"
+if bash "$dir/repo/apps/compare/run" results 2>"$dir/error"; then
+    echo "accepted a changed checkout" >&2; exit 1
+fi
+grep -Fxq 'checkout changed during build' "$dir/error"
+test ! -e "$dir/repo/results/samples.csv"
 "$measure" "$dir/stats" "$lua" -e 'local n=0; for i=1,1000000 do n=n+i end; assert(n==500000500000)'
 awk -F, 'NF!=3 || $1+$2<=0 || $3<=0 {exit 1} END{if (NR!=1) exit 1}' "$dir/stats"
 if "$measure" "$dir/wrong" "$lua" -e 'os.exit(7)' 2>"$dir/error"; then
@@ -49,6 +66,12 @@ end
 LUA
 "$lua" apps/compare/report.lua "$dir/good" > "$dir/report"
 test "$(grep '^- ' "$dir/report")" = "- jql with quarter64"
+sed 's/,mimalloc,/,mimalloc-no-thp,/' "$dir/good" >"$dir/controlled"
+"$lua" apps/compare/report.lua "$dir/controlled" --all --no-thp >"$dir/controlled-report"
+grep -Fq '| jql | 1 | quarter64 | mimalloc-no-thp |' "$dir/controlled-report"
+if "$lua" apps/compare/report.lua "$dir/controlled" >"$dir/out" 2>"$dir/error"; then
+    echo "accepted alternate mimalloc settings as default" >&2; exit 1
+fi
 sed -n '1p;/^http,/p' "$dir/good" > "$dir/http"
 "$lua" apps/compare/report.lua "$dir/http" --long-http >"$dir/long-report"
 grep -Fxq 'No candidate met the CPU criterion.' "$dir/long-report"
