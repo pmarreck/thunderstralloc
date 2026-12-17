@@ -32,10 +32,11 @@ local function change(name, offset, value)
   assert(f:close())
 end
 change("threads", 24 + 11 * 8, 2)
+change("shared", 20, 4) -- A one-lane recording that overflowed its thread limit.
 local header = data:byte(9) + 256 * data:byte(10)
 change("lane", header + 1, 1)
 LUA
-for bad in "$scratch/threads" "$scratch/lane"; do
+for bad in "$scratch/threads" "$scratch/shared" "$scratch/lane"; do
     reject "single recorded thread" --rust-path threadcached "$bad"
     reject "single recorded thread" "$trace" --validate "$bad" --rust-path threadcached
 done

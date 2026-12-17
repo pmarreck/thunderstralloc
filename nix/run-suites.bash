@@ -31,7 +31,9 @@ expected=15
 [ "$(uname -s)" = Linux ] && expected=16
 [ "$ran" -ge "$expected" ] || fail "expected at least $expected test executables, ran $ran"
 
-run_suite "advisor" "$luajit" advisor/test.lua
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${scratch:?}"' EXIT
+run_suite "advisor" "$luajit" advisor/test.lua "$scratch"
 for subject in system powcap; do
     run_suite "Rust handoff $subject" "$rust_out/bin/handoff-$subject" ring 2 128 8
 done
@@ -41,8 +43,13 @@ run_suite "application measurement checks" bash apps/ground-truth-rustfmt --self
 # The timeout is only a hang backstop; nothing here is judged on time.
 scenarios=(contract/scenarios/*.scn contract/*.vectors)
 [ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
-scratch=$(mktemp -d) || exit 1
-trap 'rm -rf -- "${scratch:?}"' EXIT
+# The advisor generates class boundary checks for every cache. Compare
+# its policy set with the benchmark before adding those scenarios.
+"$rust_out/bin/thunderstralloc-bench" program-threadcached list |
+    grep -Ev '^(system|native|recording)$' | sort > "$scratch/policies" || fail "list cache policies"
+for file in "$scratch"/*.scn; do basename "$file" .scn; done | sort |
+    diff -u "$scratch/policies" - || fail "advisor class coverage"
+scenarios+=("$scratch"/*.scn)
 
 # The Rust fixture's global control uses quarter64. Each worker must count
 # its own timed requests, excluding warmup, just like the direct cache.
@@ -105,6 +112,15 @@ for lang in zig rust; do
     elif grep -q 'ThreadCached' <<<"$report"; then
         fail "Zig report included the Rust allocator path"
     fi
+
+    report=$(timeout 600 "$luajit" advisor/advise --lang "$lang" --bench "$bench" --rounds 3 --passes 1 \
+        --validate "$scratch/oneway.tsa" "$scratch/ring.tsa") || fail "advise on worker transfers with $lang"
+    grep -Eq '^  selection reuse upper bound .* 16256/16384 eligible requests, 16256/16384 cross-thread' <<<"$report" ||
+        fail "$lang ring reuse"
+    grep -Eq '^  held-out reuse upper bound .* 0/16384 eligible requests, 0/16384 cross-thread' <<<"$report" ||
+        fail "$lang one-way reuse"
+    grep -Eq '^Outcome: (abstain|stay-native|recommend (smp|c|native))$' <<<"$report" ||
+        fail "$lang expected a decision excluding caches on one-way transfers"
 done
 
 if [ "$failures" -ne 0 ]; then

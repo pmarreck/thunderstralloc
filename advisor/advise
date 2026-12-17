@@ -17,6 +17,7 @@ local dir = arg[0]:match("^(.*)/[^/]*$") or "."
 package.path = dir .. "/?.lua;" .. package.path
 local tsa1 = require("tsa1")
 local decide = require("decide")
+local reuse = require("reuse")
 local threadcached = require("threadcached")
 
 local usage = [=[usage: advisor/advise [--lang zig|rust] [--native CONTROL] [--rounds N]
@@ -69,19 +70,20 @@ local function load(path)
     invalid(path .. ": ThreadCached needs a single recorded thread")
   end
   local merged, dropped = tsa1.merge(t)
-  t.program, t.dropped = tsa1.program(merged), dropped
-  if global and t.program.threads ~= 1 then
+  t.program = tsa1.program(merged)
+  if global and reuse.multithreaded(t) then
     invalid(path .. ": ThreadCached needs a single recorded thread")
   end
-  return t
+  return { summary = t.summary, program = t.program, dropped = dropped }
 end
 
 local trace = load(trace_path)
-local p, split = trace.program, nil
+local p, split, validation = trace.program, nil, nil
 if opts.validate then
   -- Choose on the whole recorded run; validate on a separate one.
   split = p.n
-  p = tsa1.concat(p, load(opts.validate).program)
+  validation = load(opts.validate)
+  p = tsa1.concat(p, validation.program)
 else
   split = math.floor(p.n * opts.split)
 end
@@ -148,6 +150,7 @@ if not standard[native] then fail("unknown native allocator " .. native) end
 -- The program's CPU covers the whole recorded run, so the saving counts
 -- every operation of the chosen recording, whatever the split.
 local result = decide.decide({ summary = trace.summary, native = native, standard = standard, rows = rows, memory = memory,
+  trace = trace, split = split, validation = validation,
   ops = program_cpu_ns and trace.program.n, program_cpu_ns = program_cpu_ns, min_saving = min_saving })
 
 -- Recording cost on this host for this program: recording over native.
@@ -180,6 +183,14 @@ if trace.dropped.unmatched + trace.dropped.cycles > 0 then
 end
 print(("Outcome: %s%s"):format(result.outcome, result.policy and result.outcome == "recommend" and (" " .. result.policy) or ""))
 for _, r in ipairs(result.reasons) do print("  " .. r) end
+for _, w in ipairs(result.reuse or {}) do
+  if w.error then
+    print(("  %s reuse unavailable for %s because %s"):format(w.part, result.reuse_policy, w.error))
+  else
+    print(("  %s reuse upper bound for %s: %d/%d eligible requests, %d/%d cross-thread releases could be reused"):format(
+      w.part, result.reuse_policy, w.possible, w.requests, w.matched, w.transfers))
+  end
+end
 if result.saving then
   print(("  whole program: %.0f ms of CPU in the recorded run; an estimated %.0f ms (%.1f%%) saved, from the replay's per-operation costs"):format(
     result.saving.program_ns / 1e6, result.saving.ns / 1e6, 100 * result.saving.fraction))
@@ -187,7 +198,10 @@ end
 for _, c in ipairs(result.caveats) do print("  caveat: " .. c) end
 if opts.lang == "rust" and not global then
   local source = opts["rust-path"] and "--rust-path direct" or "default"
-  print("  caveat: Rust replay measures direct Cache calls (" .. source .. "). Use --rust-path threadcached to check ThreadCached.")
+  local note = (reuse.multithreaded(trace) or validation and reuse.multithreaded(validation))
+    and "ThreadCached replay requires one recorded thread per input."
+    or "Use --rust-path threadcached to check ThreadCached."
+  print("  caveat: Rust replay measures direct Cache calls (" .. source .. "). " .. note)
 end
 print(("Candidates (native %s; ratio above 1 is cheaper; idle budget %.0f KiB):"):format(native, (result.idle_budget or 0) / 1024))
 for _, c in ipairs(result.candidates) do

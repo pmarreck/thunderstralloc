@@ -3,6 +3,8 @@
 --
 -- Input: {
 --   summary = TSA1 summary of the recorded run,
+--   trace, split, validation = original recording with its replay program,
+--                 split index and optional independent held-out recording,
 --   native = name of the native control subject,
 --   standard = set of subjects that are standard allocators rather than
 --              policies of this library; they compete like any candidate,
@@ -21,6 +23,7 @@
 -- Ratios are native CPU over policy CPU per operation, paired by round:
 -- above 1 means the policy is cheaper.
 
+local reuse = require("reuse")
 local M = {}
 
 local band_ = bit.band
@@ -64,6 +67,23 @@ local function ratios(by, native, subject, part)
   return out
 end
 
+-- Keep the evidence visible even when a standard allocator wins.
+-- Only a cache recommendation can be blocked by this check.
+local function review_reuse(input, result, policy)
+  if not input.trace then return "missing worker reuse evidence" end
+  result.reuse_policy = policy
+  result.reuse = reuse.assess(policy, input.trace, input.split, input.validation)
+  for _, w in ipairs(result.reuse) do
+    if w.error then
+      return w.part .. " input cannot establish worker reuse because " .. w.error
+    elseif w.transfers > 0 and w.possible == 0 then
+      return w.part .. " input has cross-thread releases and no later matching requests on the freeing threads"
+    elseif w.transfers > 0 and w.matched == 0 then
+      result.caveats[#result.caveats + 1] = w.part .. " input permits only local reuse. No transferred block has a later matching request."
+    end
+  end
+end
+
 function M.decide(input)
   local s = input.summary
   local band = input.band or 0.05
@@ -77,8 +97,10 @@ function M.decide(input)
     return result
   end
 
-  if s.threads and s.threads > 1 then
-    result.caveats[#result.caveats + 1] = ("the run used %d threads; the replay runs them on one, so contention inside the native allocator is not reproduced"):format(s.threads)
+  local multi = (s.threads or 1) > 1 or input.trace and reuse.multithreaded(input.trace)
+    or input.validation and reuse.multithreaded(input.validation)
+  if multi then
+    result.caveats[#result.caveats + 1] = "serial replay cannot reproduce contention between recorded threads"
   end
 
   -- Evidence the trace must carry before any measurement counts.
@@ -101,7 +123,7 @@ function M.decide(input)
   end
 
   -- Candidates within the memory budget, best median ratio first.
-  local best
+  local best, cache
   for subject in pairs(by) do
     if subject ~= input.native then
       local mem = (input.memory or {})[subject] or {}
@@ -109,7 +131,12 @@ function M.decide(input)
       c.standard = (input.standard or {})[subject] == true
       c.within_budget = (mem.peak_idle_bytes or 0) <= budget
       result.candidates[#result.candidates + 1] = c
-      if c.within_budget and c.choose.n > 0 and (not best or c.choose.median > best.choose.median) then best = c end
+      if c.within_budget and c.choose.n > 0 then
+        if not best or c.choose.median > best.choose.median then best = c end
+        if not c.standard and subject ~= "native" and (not cache or c.choose.median > cache.choose.median) then
+          cache = c
+        end
+      end
     end
   end
   table.sort(result.candidates, function(a, b) return (a.choose.median or 0) > (b.choose.median or 0) end)
@@ -118,6 +145,8 @@ function M.decide(input)
   result.policy = best.subject
   result.standard = best.standard
   result.choose = best.choose
+
+  local veto = multi and cache and review_reuse(input, result, cache.subject)
 
   if best.choose.median <= 1 + band then
     return finish("stay-native", ("the best policy, %s, is not clearly cheaper (median ratio %.2f, noise band %.2f)"):format(best.subject, best.choose.median, band))
@@ -154,6 +183,7 @@ function M.decide(input)
     end
     share = ("; an estimated %.1f%% of the program's CPU"):format(100 * fraction)
   end
+  if best == cache and veto then return finish("abstain", veto) end
   if best.standard then
     return finish("recommend", ("%s: switch the program to this standard allocator; %.2f times cheaper per operation when chosen, %.2f on held-out work%s"):format(best.subject, best.choose.median, held_out.median, share))
   end

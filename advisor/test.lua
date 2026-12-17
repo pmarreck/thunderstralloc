@@ -165,6 +165,7 @@ test("ThreadCached measurements distinguish pass-through from a bypass", functio
   assert(not pcall(threadcached.sample, "threadcached-v1,system,10,30,4,12,8,0,0,0", "system", 10, 4))
 end)
 
+require("test-reuse")(test, eq, trace, arg[1])
 for name, f in pairs(decide.tests or {}) do test("decide: " .. name, f) end
 
 if failures > 0 then
