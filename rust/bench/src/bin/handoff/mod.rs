@@ -59,6 +59,15 @@ struct Sample {
 
 type Allocator = Option<&'static ThreadCached>;
 
+fn prepare(cache: Allocator, initialize: impl FnOnce()) {
+    // The first wait can race to install a boxed pthread mutex on macOS.
+    // Clear discarded setup allocations before warming the workload.
+    initialize();
+    if let Some(c) = cache {
+        c.trim_thread();
+    }
+}
+
 fn measure<const N: usize>(
     mode: Mode,
     workers: usize,
@@ -82,9 +91,11 @@ fn measure<const N: usize>(
     let worker = |id: usize| {
         let (produce, consume, source) = mode.roles(id, workers);
         let local = BATCH - mode.sent();
-        if let Some(c) = cache {
-            c.trim_thread();
-        }
+        prepare(cache, || {
+            drop(mail[id].kept.lock().unwrap());
+            drop(mail[id].sent.lock().unwrap());
+            gate.wait();
+        });
         let mut result = Sample::default();
         let mut begin = 0;
         let mut before = None;
@@ -225,7 +236,30 @@ pub fn run(cache: Allocator) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, measure, verify};
+    use super::{Mode, measure, prepare, verify};
+    use std::hint::black_box;
+
+    #[test]
+    fn synchronization_setup_cannot_seed_the_workload_cache() {
+        std::thread::spawn(move || {
+            let cache = crate::cache();
+            let mut initialized = false;
+            prepare(cache, || {
+                // Deterministically stand in for a discarded pthread mutex.
+                drop(black_box(Box::new([0u64; 8])));
+                if let Some(c) = cache {
+                    assert!(c.thread_stats().unwrap().idle_bytes >= 64);
+                }
+                initialized = true;
+            });
+            assert!(initialized);
+            if let Some(c) = cache {
+                assert_eq!(c.thread_stats().unwrap().idle_bytes, 0);
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn ownership_and_retention_follow_the_freeing_worker() {
