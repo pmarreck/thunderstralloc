@@ -1,0 +1,10 @@
+revision: r73-d6efa9
+commit: d6efa9f8ea53591015424858086558672fc41b23
+base: d6efa9f8ea53591015424858086558672fc41b23
+tracked files: clean
+system: Darwin 27.2.0 arm64, Apple M4 Max
+affinity: unenforced
+CPU: wait4 user plus system microseconds, peak RSS in KiB
+six balanced rounds per input, new process per cell
+redb 4.4.0: 8 readers, 16384 queries each
+mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System

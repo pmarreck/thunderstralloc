@@ -1,0 +1,14 @@
+revision: r75-a88799
+commit: a88799346421dafd2579f16b8db1a2da7768637a
+base: a88799346421dafd2579f16b8db1a2da7768637a
+tracked files: clean
+system: Linux 6.18.66 x86_64, AMD Ryzen Threadripper 3990X 64-Core Processor
+affinity: applications 16-23, HTTP clients 24-31
+CPU: wait4 user plus system microseconds, peak RSS in KiB
+six balanced rounds per input, new process per cell
+redb 4.4.0: 8 readers, 16384 queries each
+experiment: --redb-ranges
+mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System
+mimalloc only: MIMALLOC_ALLOW_THP=0
+THP enabled: always [madvise] never
+THP defrag: always defer defer+madvise [madvise] never

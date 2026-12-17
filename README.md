@@ -7,6 +7,14 @@ under a memory limit. Its advisor replays a recording of your program,
 tests the best eligible candidate on a second input, and can recommend keeping
 the allocator you already use.
 
+**Where it helped.** On an M4 Max, Static Web Server used **6–7%
+less CPU** with Thunderstralloc than with its shipped allocator.
+Compared with mimalloc, the server used about the same CPU and
+**20% less peak memory**. On Linux the CPU savings were inconsistent.
+See the
+[full application comparisons](#when-does-the-cache-pay-off) before
+choosing a policy.
+
 **Research software under the [MIT license](LICENSE).** The code and
 measurements are available here. There is no package release yet.
 
@@ -41,6 +49,50 @@ budget. The [decision rules](advisor/README.md#decision) explain when the
 advisor recommends a policy, stays native or abstains.
 
 ## Performance
+
+### When does the cache pay off?
+
+**Serving static files on macOS was the clearest case.** We ran
+Static Web Server 2.44.2 with eight persistent HTTP connections.
+At both 8,000 and 80,000 requests, `ThreadCached` with `quarter64`
+used less CPU than the shipped build in all 24 matched pairs across
+two payload sizes. The [80,000-request run](apps/results/long-http-macos-arm64-2c29e6/summary.md)
+shows the tradeoff on the M4 Max. Lower is better.
+
+| Rust global allocator | 256 B CPU | 256 B peak RSS | 16 KiB CPU | 16 KiB peak RSS |
+|---|---:|---:|---:|---:|
+| Shipped | 3.164 s | 11.44 MiB | 3.594 s | 11.25 MiB |
+| System | 3.189 s | 11.20 MiB | 3.629 s | 11.03 MiB |
+| mimalloc | 2.968 s | 12.88 MiB | 3.379 s | 12.84 MiB |
+| jemalloc | 3.023 s | 16.83 MiB | 3.428 s | 16.80 MiB |
+| **quarter64** | **2.965 s** | **10.11 MiB** | **3.370 s** | **10.26 MiB** |
+| powcap | 3.012 s | 10.09 MiB | 3.428 s | 10.23 MiB |
+
+Each cell is a median over six fresh server processes. CPU sums user
+and system time across server threads. Clients checked every response.
+In that run, `quarter64` was within 0.4% of mimalloc on median paired CPU
+with 20–21% lower peak RSS, about 2.6 MiB. Against jemalloc it used
+1.7–1.9% less CPU and 39–40% less peak RSS. In the
+[shorter run](apps/results/compare-macos-arm64-4b7928/summary.md), peak RSS rose 2.5–3.3%
+against the shipped build. The [Linux run](apps/results/long-http-linux-amd64-2c29e6/summary.md)
+didn't reproduce the CPU saving against that build.
+
+**Would we switch by default?** No. Our target was at least 5% median
+CPU savings and a win in every round against each of the four controls
+on both inputs. Neither policy met it. On the Mac JQL workload,
+`quarter64` used 80–85% more CPU than the shipped build.
+
+One other result is worth testing in your application. In an exploratory
+[redb experiment](apps/results/redb-ranges-macos-arm64-538ee4/summary.md) with eight readers
+scanning 16 or 64 rows on the Mac, `quarter64` saved 5.1–5.2% CPU
+and 8.4–8.5% peak RSS against System. It won all 12 CPU pairs against
+System, 11 against mimalloc and six against jemalloc.
+[Point lookups](apps/results/redb-macos-arm64-d6efa9/summary.md) showed no such CPU gain.
+
+See [the application report](docs/plan_context/allocator-comparison.md)
+for JSON projection, CSV joins, HTTP, database queries, parallel file
+trees and a game simulation. It includes both hosts, every sample,
+and a Linux check on mimalloc's use of transparent huge pages.
 
 ### What a worker can save
 
@@ -130,6 +182,10 @@ output in your own application before switching.
 
 ### Reproduce the measurements
 
+- Run `bash apps/compare/run NEW_OUTPUT_DIR` for the five-program
+  comparison. On Linux set `FIRST_CPU` to the start of 16 available CPUs.
+  The [reproduction steps](docs/plan_context/allocator-comparison.md#reproduce-the-comparisons)
+  include the longer HTTP run, redb queries and mimalloc controls.
 - Run `bench/measure RESULTS_DIR` for the synthetic workloads, then
   `"$lua" bench/analyze.lua RESULTS_DIR > RESULTS_DIR/summary.md` with
   the LuaJIT path from the example. Set `THUNDERSTRALLOC_CPUS` to an

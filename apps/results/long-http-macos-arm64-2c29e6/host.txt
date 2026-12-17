@@ -1,0 +1,10 @@
+revision: r72-2c29e6
+commit: 2c29e68d21e25e49a7d9d75e8d4ea1dffeb434cb
+base: 2c29e68d21e25e49a7d9d75e8d4ea1dffeb434cb
+tracked files: clean
+system: Darwin 27.2.0 arm64, Apple M4 Max
+affinity: unenforced
+CPU: wait4 user plus system microseconds, peak RSS in KiB
+six balanced rounds per input, new process per cell
+HTTP: 8 connections, 10000 requests each
+mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System
