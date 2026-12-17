@@ -11,11 +11,11 @@ cd "$(dirname "$0")" || exit 1
 TIMEFORMAT='   %R s elapsed, %U s user, %S s system'
 echo "== prepare (nix build)"
 time {
-    outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi .#luajit)
+    outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi .#luajit .#compare-measure)
 }
-if [ "$?" -ne 0 ] || [ "$(grep -c . <<<"$outputs")" -ne 4 ]; then
+if [ "$?" -ne 0 ] || [ "$(grep -c . <<<"$outputs")" -ne 5 ]; then
     echo "FAIL: nix build must succeed and provide all four outputs" >&2
     exit 1
 fi
 exec bash nix/run-suites.bash "$(sed -n 1p <<<"$outputs")" "$(sed -n 2p <<<"$outputs")" \
-    "$(sed -n 3p <<<"$outputs")" "$(sed -n 4p <<<"$outputs")/bin/luajit"
+    "$(sed -n 3p <<<"$outputs")" "$(sed -n 4p <<<"$outputs")/bin/luajit" "$(sed -n 5p <<<"$outputs")/bin/measure"

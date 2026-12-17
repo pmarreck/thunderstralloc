@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Exercise the accounting and the comparison rule with deterministic
+# samples. Workload results themselves are descriptive, never CI gates.
+set -euo pipefail
+lua=$1 measure=$2
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+"$measure" "$dir/stats" "$lua" -e 'local n=0; for i=1,1000000 do n=n+i end; assert(n==500000500000)'
+awk -F, 'NF!=3 || $1+$2<=0 || $3<=0 {exit 1} END{if (NR!=1) exit 1}' "$dir/stats"
+if "$measure" "$dir/wrong" "$lua" -e 'os.exit(7)' 2>"$dir/error"; then
+    echo "counted a failed process" >&2; exit 1
+fi
+test ! -e "$dir/wrong"
+for app in jql xan http; do
+    for input in 1 2; do
+        mkdir "$dir/$app-$input"
+        "$lua" apps/compare/inputs.lua "$dir/$app-$input" "$app" "$input"
+        test -s "$dir/$app-$input/expected"
+    done
+    if cmp -s "$dir/$app-1/expected" "$dir/$app-2/expected"; then exit 1; fi
+done
+"$lua" - >"$dir/good" <<'LUA'
+print("application,input,round,position,allocator,user_us,system_us,rss_kib,sha256")
+local names={"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
+for _,app in ipairs({"jql","xan","http","arena","dust"}) do
+  for input=1,2 do
+    for r=0,5 do
+      for pos,offset in ipairs({0,1,-1,2,-2,3}) do
+        local v=names[(offset+r)%6+1]
+        local cpu=100
+        if v=="powcap" then cpu=96 end -- wins every pair, below the saving threshold
+        if v=="quarter64" then
+          cpu=90
+          if app=="xan" and input==2 then cpu=112 end
+          if app=="arena" and r==4 then cpu=100 end
+        end
+        if app=="http" and v=="jemalloc" then cpu=88 end
+        if app=="dust" and v=="shipped" then cpu=85 end
+        print(table.concat({app,input,r,pos-1,v,cpu-5,5,1024,("a"):rep(64)},","))
+      end
+    end
+  end
+end
+LUA
+"$lua" apps/compare/report.lua "$dir/good" > "$dir/report"
+test "$(grep '^- ' "$dir/report")" = "- jql with quarter64"
+grep -Fq '| jql | 1 | quarter64 | system | -10.0 [-10.0, -10.0] | 6/6 | +0.0 |' "$dir/report"
+for edit in '2d' '2p' '2s/,0,0,/,0,1,/' '3s/aaa/bbb/' '2s/,1024,/,0,/' '2s/,95,5,/,0,0,/' '$d'; do
+    sed "$edit" "$dir/good" > "$dir/bad"
+    if "$lua" apps/compare/report.lua "$dir/bad" >"$dir/out" 2>"$dir/error"; then
+        echo "accepted invalid data with $edit" >&2; exit 1
+    fi
+done
+echo "Application comparison checks passed"

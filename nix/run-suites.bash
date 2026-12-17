@@ -1,6 +1,6 @@
 # The execution phase shared by ./test and the Nix integration check.
 set -uo pipefail
-zig_out=$1 rust_out=$2 abi_out=$3 luajit=$4
+zig_out=$1 rust_out=$2 abi_out=$3 luajit=$4 measure=$5
 
 failures=0
 TIMEFORMAT='   %R s elapsed, %U s user, %S s system'
@@ -38,6 +38,7 @@ for subject in system powcap; do
     run_suite "Rust handoff $subject" "$rust_out/bin/handoff-$subject" ring 2 128 8
 done
 run_suite "application measurement checks" bash apps/ground-truth-rustfmt --self-test
+run_suite "competitive allocator comparison" bash apps/compare/test "$luajit" "$measure"
 
 # Shared contract: every scenario through each language's public API.
 # The timeout is only a hang backstop; nothing here is judged on time.

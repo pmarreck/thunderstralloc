@@ -142,6 +142,10 @@ let
     touch "$out"
   '';
 
+  measure = pkgs.runCommandCC "measure-workload" { } ''
+    mkdir -p "$out/bin"
+    $CC -O2 -Wall -Wextra -Werror -pthread ${../apps/compare/measure.c} -o "$out/bin/measure"
+  '';
   scenarios = source [ ../contract ];
   suiteSource = source [
     ../nix/run-suites.bash
@@ -150,6 +154,9 @@ let
     ../fixtures/traces
     ../apps/ground-truth-rustfmt
     ../apps/measurement-checks.bash
+    ../apps/compare/test
+    ../apps/compare/inputs.lua
+    ../apps/compare/report.lua
     ../bench/rustfmt-paths
     ../bench/rustfmt-paths.lua
   ];
@@ -159,12 +166,12 @@ let
     touch "$out"
   '';
 in {
-  inherit analysis zig rust abi all;
+  inherit analysis zig rust abi all measure;
   checks = {
     # Exercise the same cross-language checks and advisor CLI as ./test.
     integration = pkgs.runCommand "thunderstralloc-check-integration" { } ''
       cd ${suiteSource}
-      bash nix/run-suites.bash ${zig} ${rust} ${abi} ${pkgs.luajit}/bin/luajit
+      bash nix/run-suites.bash ${zig} ${rust} ${abi} ${pkgs.luajit}/bin/luajit ${measure}/bin/measure
       touch "$out"
     '';
     c-abi = runTests "c-abi" abi;

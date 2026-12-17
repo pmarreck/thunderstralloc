@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# bash apps/compare/run NEW_RESULTS_DIRECTORY
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+umask 077
+export LC_ALL=C
+unset LD_PRELOAD DYLD_INSERT_LIBRARIES TSA_RECORD MALLOC_CONF _RJEM_MALLOC_CONF
+source apps/measurement-checks.bash
+out=${1:?expected a new output directory}
+mkdir -p "$(dirname "$out")" .private/compare
+mkdir "$out"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+audit=$(mktemp .private/compare/children.XXXXXXXX)
+paths=$(nix build --no-link --print-out-paths --inputs-from . \
+    .#compare-jql .#compare-xan .#compare-http .#compare-arena .#compare-dust \
+    .#compare-measure .#luajit nixpkgs#zig_0_17)
+test "$(wc -l <<<"$paths")" -eq 8
+measure="$(sed -n 6p <<<"$paths")/bin/measure"
+lua="$(sed -n 7p <<<"$paths")/bin/luajit"
+ziglib="$(sed -n 8p <<<"$paths")/lib/zig"
+nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
+test -d "$ziglib/std" && test -d "$nixpkgs/pkgs"
+
+first=${FIRST_CPU:-16}
+pin=()
+client=()
+hash=(shasum -a 256)
+case "$(uname -s)" in
+    Linux)
+        pin=(taskset -c "$first-$((first+7))")
+        client=(taskset -c "$((first+8))-$((first+15))")
+        affinity="applications $first-$((first+7)), HTTP clients $((first+8))-$((first+15))"
+        cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | sed -n 1p)
+        hash=(sha256sum)
+        ;;
+    Darwin)
+        affinity=unenforced
+        cpu=$(sysctl -n machdep.cpu.brand_string)
+        ;;
+    *) exit 2 ;;
+esac
+
+apps=(jql xan http arena dust)
+bins=(jql xan static-web-server arena dust)
+variants=(shipped system mimalloc jemalloc quarter64 powcap)
+order=(0 1 5 2 4 3)
+{
+    benchmark_provenance
+    echo "system: $(uname -srm), $cpu"
+    echo "affinity: $affinity"
+    echo "CPU: wait4 user plus system microseconds, peak RSS in KiB"
+    echo "six balanced rounds per input, new process per cell"
+    echo "mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System"
+} > "$out/host.txt"
+echo 'application,input,round,position,allocator,user_us,system_us,rss_kib,sha256' > "$out/samples.csv"
+export HOME="$scratch" XDG_CONFIG_HOME="$scratch" NO_COLOR=1
+export RAYON_NUM_THREADS=8 TOKIO_WORKER_THREADS=8
+for i in "${!apps[@]}"; do
+    app=${apps[i]}
+    pkg=$(sed -n "$((i+1))p" <<<"$paths")
+    shipped="$pkg/bin/${bins[i]}"
+    echo "== $app" >&2
+    for input in 1 2; do
+        dir="$scratch/$app-$input"
+        mkdir "$dir"
+        if [[ $app == jql || $app == xan || $app == http ]]; then
+            "$lua" apps/compare/inputs.lua "$dir" "$app" "$input"
+        fi
+        flags=()
+        case "$app" in
+            jql)
+                query='"orders"|>"product"'
+                if [[ $input == 1 ]]; then query+='"name"'; fi
+                args=(-i "$query" "$dir/orders.json") ;;
+            xan) args=(join id "$dir/accounts.csv" account "$dir/sales.csv") ;;
+            http)
+                flags=("${client[@]}" "$measure" "$dir/stats" --http "$dir/payload" 1000 "$audit")
+                args=(--fd 0 --root "$dir" --log-level error --grace-period 0) ;;
+            arena) if [[ $input == 1 ]]; then args=(short); else args=(long); fi ;;
+            dust)
+                tree="$nixpkgs"
+                if [[ $input == 2 ]]; then tree="$ziglib"; fi
+                args=(--filecount -c -b -P -d 0 -T 8 -w 100 "$tree") ;;
+        esac
+        if [[ $app != http ]]; then flags=("$measure" "$dir/stats"); fi
+        for round in 0 1 2 3 4 5; do
+            for k in 0 1 2 3 4 5; do
+                v=${variants[(order[k]+round)%6]}
+                exe="$pkg/libexec/allocators/$v"
+                if [[ $v == shipped ]]; then exe="$shipped"; fi
+                "${flags[@]}" "${pin[@]}" "$exe" "${args[@]}" > "$dir/result" 2>"$dir/err" ||
+                    { cat "$dir/err" >&2; exit 1; }
+                if [[ -s $dir/err ]]; then cat "$dir/err" >&2; exit 1; fi
+                test -s "$dir/result"
+                if [[ $round == 0 && $k == 0 ]]; then
+                    case "$app" in
+                        dust) grep -Eq '[1-9][0-9,]{3,}' "$dir/result"; cp "$dir/result" "$dir/expected" ;;
+                        arena) test "$(grep -c '^Score { spawned: ' "$dir/result")" -eq 8; cp "$dir/result" "$dir/expected" ;;
+                    esac
+                    digest=$("${hash[@]}" < "$dir/expected" | awk '{print $1}')
+                fi
+                cmp "$dir/expected" "$dir/result"
+                printf '%s,%s,%s,%s,%s,%s,%s\n' "$app" "$input" "$round" "$k" "$v" "$(cat "$dir/stats")" "$digest" >> "$out/samples.csv"
+            done
+            echo "$input round $round complete" >&2
+        done
+    done
+done
+"$lua" apps/compare/report.lua "$out/samples.csv" > "$out/summary.md"

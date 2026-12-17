@@ -1,0 +1,56 @@
+-- Create deterministic inputs and independent expected answers outside
+-- the process being measured. The two shapes vary cardinality and width.
+local dir, app, n = assert(arg[1]), assert(arg[2]), assert(tonumber(arg[3]))
+assert(n == 1 or n == 2)
+local function file(name)
+  return assert(io.open(dir .. "/" .. name, "wb"))
+end
+
+if app == "jql" then
+  local input, output = file("orders.json"), file("expected")
+  input:write('{"orders":[')
+  output:write("[")
+  for i=1,(n == 1 and 45000 or 30000) do
+    if i > 1 then input:write(","); output:write(",") end
+    local name = ('"part-%08d"'):format(i*314159%1000000)
+    local item = ('{"name":%s,"region":%d}'):format(name, i%27)
+    local customer = n == 1 and '"retail"' or
+      ('{"district":%d,"tags":["new","shop-%d"],"active":true}'):format(i%31,i%57)
+    input:write(('{"id":%d,"customer":%s,"product":%s,"units":%d}'):format(i,customer,item,i%18+1))
+    output:write(n == 1 and name or item)
+  end
+  input:write("]}\n")
+  output:write("]\n")
+  assert(input:close())
+  assert(output:close())
+elseif app == "xan" then
+  local accounts, sales, output = file("accounts.csv"), file("sales.csv"), file("expected")
+  accounts:write("id,region,tier\n")
+  sales:write("account,price\n")
+  output:write("id,region,tier,account,price\n")
+  local count = n == 1 and 60000 or 300000
+  local function key(id)
+    if n == 1 then return tostring(id) end
+    return ("store-%03d-member-%08d"):format(id%173, id)
+  end
+  local function row(id) return ("%s,%d,%d"):format(key(id),id%43,id%7) end
+  for i=1,count do accounts:write(row(i),"\n") end
+  for i=1,650000 do
+    local id = (i*104729) % (count + 1) + 1
+    local sale = ("%s,%d\n"):format(key(id),i%12700)
+    sales:write(sale)
+    if id <= count then output:write(row(id), ",", sale) end
+  end
+  assert(accounts:close())
+  assert(sales:close())
+  assert(output:close())
+elseif app == "http" then
+  local payload, output = file("payload"), file("expected")
+  local bytes = n == 1 and 256 or 16384
+  payload:write(("0123456789abcdef"):rep(bytes/16))
+  output:write(("8000 responses of %d bytes\n"):format(bytes))
+  assert(payload:close())
+  assert(output:close())
+else
+  error("unknown input " .. app)
+end
