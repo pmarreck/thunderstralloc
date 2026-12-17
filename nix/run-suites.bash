@@ -43,6 +43,20 @@ scenarios=(contract/scenarios/*.scn contract/*.vectors)
 [ "${#scenarios[@]}" -gt 0 ] && [ -f "${scenarios[0]}" ] || fail "no contract scenarios found"
 scratch=$(mktemp -d) || exit 1
 trap 'rm -rf -- "${scratch:?}"' EXIT
+
+# The Rust fixture's global control uses quarter64. Each worker must count
+# its own timed requests, excluding warmup, just like the direct cache.
+for policy in quarter64 threadcached; do
+    BENCH_ONLY="$policy" "$rust_out/bin/thunderstralloc-bench" cpu 2 1 0 fixtures/traces/uniform-211.bin |
+        awk -F, -v policy="$policy" '
+            NF != 10 || $3 != policy || $5 != 2 || $6 != NR-1 || $7 != 16384 ||
+            $8 <= 0 || $9 <= 0 || $9 + $10 != $7 { bad = 1 }
+            { print $6, $9, $10 }
+            END { exit (bad || NR != 2) }
+        ' >"$scratch/$policy" || fail "Rust $policy timed counters"
+done
+cmp "$scratch/quarter64" "$scratch/threadcached" || fail "Rust thread cache counters"
+
 contract() {
     local label=$1 exe=$2 log status passed
     echo "== $label"

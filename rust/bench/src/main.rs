@@ -117,7 +117,7 @@ trait Subject {
     }
 }
 
-struct Direct<'a>(&'a dyn GlobalAlloc);
+struct Direct<'a>(&'a dyn GlobalAlloc, Option<&'static ThreadCached>);
 
 impl Subject for Direct<'_> {
     fn alloc(&mut self, l: Layout) -> NonNull<u8> {
@@ -127,6 +127,10 @@ impl Subject for Direct<'_> {
     unsafe fn free(&mut self, p: NonNull<u8>, l: Layout) {
         // SAFETY: forwarded caller contract.
         unsafe { self.0.dealloc(p.as_ptr(), l) }
+    }
+    fn stats(&self) -> Option<Stats> {
+        self.1
+            .map(|cache| cache.thread_stats().expect("worker cache"))
     }
 }
 
@@ -309,7 +313,7 @@ fn record_mode(paths: &[String]) {
         let recorder = recorder_for(ops, 1);
         let start = AtomicU32::new(0);
         replay(
-            &mut Direct(&Recorded::new(System, &recorder)),
+            &mut Direct(&Recorded::new(System, &recorder), None),
             &events,
             0,
             1,
@@ -475,11 +479,16 @@ fn main() {
                         let (pool, events, start, recorded) = (&pool, &events, &start, &recorded);
                         s.spawn(move || {
                             let (cpu, stats) = match kind {
-                                Kind::System => {
-                                    replay(&mut Direct(&System), events, warmup, timed, start, n)
-                                }
+                                Kind::System => replay(
+                                    &mut Direct(&System, None),
+                                    events,
+                                    warmup,
+                                    timed,
+                                    start,
+                                    n,
+                                ),
                                 Kind::ThreadCached => replay(
-                                    &mut Direct(&THREAD_CACHED),
+                                    &mut Direct(&THREAD_CACHED, Some(THREAD_CACHED)),
                                     events,
                                     warmup,
                                     timed,
@@ -491,13 +500,20 @@ fn main() {
                                 }
                                 Kind::Recording => {
                                     let recorded = recorded.as_ref().expect("recorder");
-                                    replay(&mut Direct(recorded), events, warmup, timed, start, n)
+                                    replay(
+                                        &mut Direct(recorded, None),
+                                        events,
+                                        warmup,
+                                        timed,
+                                        start,
+                                        n,
+                                    )
                                 }
                                 Kind::Buddy(p) => {
                                     let region = FibBuddy::new(System, BUDDY_TOP).expect("region");
                                     let Some(p) = p else {
                                         let r = replay(
-                                            &mut Direct(&region),
+                                            &mut Direct(&region, None),
                                             events,
                                             warmup,
                                             timed,
