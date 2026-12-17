@@ -9,12 +9,14 @@
 //! Each row is one worker's result as CSV on standard output.
 #![allow(unsafe_code)]
 
+use crate::clock::thread_cpu_ns;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use thunderstralloc::{BuddyStats, Cache, FibBuddy, Policy, Pool, Stats, ThreadCached};
 use thunderstralloc_record::{Config as RecordConfig, Recorded, Recorder};
 
+mod clock;
 mod program;
 mod program_paths;
 mod thread_advisor;
@@ -74,29 +76,6 @@ const fn gcd(a: usize, b: usize) -> usize {
 
 /// The whole-program front end, used explicitly rather than installed.
 static THREAD_CACHED: &ThreadCached = &ThreadCached::new(&System, Policy::QUARTER64);
-
-#[repr(C)]
-struct Timespec {
-    sec: i64,
-    nsec: i64,
-}
-
-unsafe extern "C" {
-    fn clock_gettime(clock: std::ffi::c_int, tp: *mut Timespec) -> std::ffi::c_int;
-}
-
-#[cfg(target_os = "linux")]
-const CLOCK_THREAD_CPUTIME_ID: std::ffi::c_int = 3;
-#[cfg(target_os = "macos")]
-const CLOCK_THREAD_CPUTIME_ID: std::ffi::c_int = 16;
-
-fn thread_cpu_ns() -> u64 {
-    let mut t = Timespec { sec: 0, nsec: 0 };
-    // SAFETY: t is a valid timespec for the duration of the call.
-    let rc = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
-    assert_eq!(rc, 0, "thread CPU clock failed");
-    t.sec as u64 * 1_000_000_000 + t.nsec as u64
-}
 
 /// Counts capacity held from System. Default GlobalAlloc::realloc counts
 /// both blocks during a copy. Use System itself for timed program replay.

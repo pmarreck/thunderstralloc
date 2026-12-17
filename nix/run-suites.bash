@@ -25,13 +25,16 @@ for exe in "$zig_out"/libexec/thunderstralloc/* "$rust_out"/libexec/thunderstral
     ran=$((ran + 1))
 done
 # Zig library, runner, recorder, adapter and program replay; Rust library,
-# runner, benchmark, lifetime, global, adapter and adapter-global tests; the
+# runner, benchmark, two handoff drivers, lifetime, global and adapter tests; the
 # C ABI consumer; on Linux, the malloc interposer.
-expected=13
-[ "$(uname -s)" = Linux ] && expected=14
+expected=15
+[ "$(uname -s)" = Linux ] && expected=16
 [ "$ran" -ge "$expected" ] || fail "expected at least $expected test executables, ran $ran"
 
 run_suite "advisor" "$luajit" advisor/test.lua
+for subject in system powcap; do
+    run_suite "Rust handoff $subject" "$rust_out/bin/handoff-$subject" ring 2 128 8
+done
 run_suite "application measurement checks" bash apps/ground-truth-rustfmt --self-test
 
 # Shared contract: every scenario through each language's public API.

@@ -83,6 +83,7 @@ let
       done < executables
       install -m755 "$CARGO_TARGET_DIR/release/thunderstralloc-contract" "$out/bin/"
       install -m755 "$CARGO_TARGET_DIR/release/thunderstralloc-bench" "$out/bin/"
+      install -m755 "$CARGO_TARGET_DIR/release/"handoff-{system,powcap} "$out/bin/"
       runHook postInstall
     '';
   };
