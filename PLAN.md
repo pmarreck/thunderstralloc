@@ -22,6 +22,7 @@ Completed items retire to docs/PLAN_LOG.md. Kickoff acceptance criteria: docs/pl
 		- [x] Cut the Zig cache pass-through overhead: the native policy cost 1.16 times SmpAllocator on Linux and 1.40 on macOS; now 1.14 and 1.15, the owner check no longer calls into libc (context: docs/plan_context/applications.md, impact: 5, exposure: 10, upfront: 3, carrying: 2, id: 01a27e0b1ea978feb9066eaf7fa31868, done: 2026-12-16T04:12:08.930718947-05:00, commit: e04e392)
 		- [x] Check ripgrep and the Zig compiler with the proposed allocators on both hosts. Neither saved CPU consistently across inputs. With powcap, 12-thread ripgrep used 10 to 20% more peak memory on Linux and between 4% less and 1% more on macOS. SmpAllocator cut compiler peak memory on both hosts. (context: docs/plan_context/applications.md, impact: 10, exposure: 5, upfront: 3, carrying: 1, id: 01a27e3dbd6078c2910e385cae5508a5, commit: 80bf9a8, done: 2026-12-16T11:48:52.362368517-05:00)
 - [x] Published the MIT-licensed repository with reproducible README measurements. Mechatron Prime passed all 14 Linux and macOS targets, and the dynamic badge rendered PASSING. (impact: 10, exposure: 10, upfront: 3, carrying: 2, id: 01a2811479f27b309d153752786ad8cc, commit: c3c2cc5, done: 2026-12-16T18:24:39.662303564-05:00)
+- [ ] Measure worker scaling and cross-thread releases against native allocators on Linux and macOS. Check real ripgrep CPU, peak memory and output with tracing disabled. (impact: 10, exposure: 5, upfront: 4, carrying: 2, id: 01a28212939b725abe17dfa919d98103)
 
 ## Ideas
 

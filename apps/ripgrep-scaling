@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Run with bash apps/ripgrep-scaling NEW_OUTPUT_DIR. The six pairs use the
+# same searches as apps/ground-truth. Vary only the search worker count and
+# allocator. Compare sorted results outside the CPU measurement.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+unset LD_PRELOAD TSA_RECORD
+source apps/measurement-checks.bash
+out=${1:?usage: bash apps/ripgrep-scaling NEW_OUTPUT_DIR}
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+paths=$(nix build --no-link --print-out-paths --inputs-from . \
+    nixpkgs#ripgrep .#ripgrep-powcap nixpkgs#zig_0_17 nixpkgs#time)
+system="$(sed -n 1p <<<"$paths")/bin/rg"
+powcap="$(sed -n 2p <<<"$paths")/bin/rg"
+ziglib="$(sed -n 3p <<<"$paths")/lib/zig"
+clock="$(sed -n 4p <<<"$paths")/bin/time"
+nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
+test -d "$nixpkgs/pkgs" && test -d "$ziglib/std" || exit 1
+test "$system" != "$powcap"
+diff -u <("$system" --version) <("$powcap" --version)
+pin=()
+first=${FIRST_CPU:-16}
+affinity=unenforced
+hash=(shasum -a 256)
+if [[ $(uname -s) == Linux ]]; then
+    affinity="first $first, one allowed CPU per search thread"
+    hash=(sha256sum)
+fi
+{
+    benchmark_provenance
+    echo "system: $(uname -srm)"
+    echo "affinity: $affinity"
+    "$system" --version
+    echo "6 alternating pairs per input and thread count, recording disabled"
+} > "$out/host.txt"
+
+echo 'input,workers,pair,allocator,user_s,system_s,max_rss_kib' > "$out/samples.csv"
+for input in zig nixpkgs; do
+    case $input in
+        zig) root=$ziglib pattern='pub fn \w+\(' ;;
+        nixpkgs) root=$nixpkgs pattern=fetchFromGitHub ;;
+    esac
+    # Use a single-thread reference, including filenames and per-file counts.
+    # Strip the store prefix so the reference hash is portable.
+    "$system" --no-config -j 1 -c "$pattern" "$root" | sed "s|^$root/||" | sort > "$scratch/expected"
+    test -s "$scratch/expected"
+    echo "$input: $(wc -l < "$scratch/expected" | tr -d ' ') files, SHA-256 $("${hash[@]}" < "$scratch/expected" | awk '{print $1}')" >> "$out/host.txt"
+    for pair in 1 2 3 4 5 6; do
+        order=(system powcap)
+        if (( pair % 2 == 0 )); then order=(powcap system); fi
+        levels=(1 2 4 8 12)
+        for i in 0 1 2 3 4; do
+            n=${levels[(i + pair - 1) % 5]}
+            if [[ $(uname -s) == Linux ]]; then pin=(taskset -c "$first-$((first+n-1))"); fi
+            for mode in "${order[@]}"; do
+                "${pin[@]}" "$clock" -f '%U,%S,%M' -o "$scratch/time" \
+                    "${!mode}" --no-config -j "$n" -c "$pattern" "$root" \
+                    > "$scratch/result" 2> "$scratch/errors" || { cat "$scratch/errors" >&2; exit 1; }
+                if [[ -s "$scratch/errors" ]]; then cat "$scratch/errors" >&2; exit 1; fi
+                sed "s|^$root/||" "$scratch/result" | sort | cmp "$scratch/expected" -
+                awk -F, 'NF!=3 || $1+$2<=0 || $3<=0 {exit 1} END {if(NR!=1) exit 1}' "$scratch/time"
+                echo "$input,$n,$pair,$mode,$(cat "$scratch/time")" >> "$out/samples.csv"
+            done
+        done
+        echo "$input pair $pair complete" >&2
+    done
+done
