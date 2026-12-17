@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash apps/compare/run NEW_RESULTS_DIRECTORY [--long-http]
+# bash apps/compare/run NEW_RESULTS_DIRECTORY [--long-http|--redb]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
@@ -17,6 +17,10 @@ case "$mode" in
         apps=(http)
         bins=(static-web-server)
         requests=10000 ;;
+    --redb)
+        apps=(accounts)
+        bins=(accounts)
+        requests=0 ;;
     *) echo "unknown experiment $mode" >&2; exit 2 ;;
 esac
 test "$#" -le 2
@@ -64,7 +68,11 @@ order=(0 1 5 2 4 3)
     echo "affinity: $affinity"
     echo "CPU: wait4 user plus system microseconds, peak RSS in KiB"
     echo "six balanced rounds per input, new process per cell"
-    echo "HTTP: 8 connections, $requests requests each"
+    if [[ $mode == --redb ]]; then
+        echo "redb 4.4.0: 8 readers, 16384 queries each"
+    else
+        echo "HTTP: 8 connections, $requests requests each"
+    fi
     echo "mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System"
 } > "$out/host.txt"
 echo 'application,input,round,position,allocator,user_us,system_us,rss_kib,sha256' > "$out/samples.csv"
@@ -78,7 +86,7 @@ for i in "${!apps[@]}"; do
     for input in 1 2; do
         dir="$scratch/$app-$input"
         mkdir "$dir"
-        if [[ $app == jql || $app == xan || $app == http ]]; then
+        if [[ $app == jql || $app == xan || $app == http || $app == accounts ]]; then
             "$lua" apps/compare/inputs.lua "$dir" "$app" "$input" "$requests"
         fi
         flags=()
@@ -92,6 +100,7 @@ for i in "${!apps[@]}"; do
                 flags=(${client[@]+"${client[@]}"} "$measure" "$dir/stats" --http "$dir/payload" "$requests" "$audit")
                 args=(--fd 0 --root "$dir" --log-level error --grace-period 0) ;;
             arena) if [[ $input == 1 ]]; then args=(short); else args=(long); fi ;;
+            accounts) if [[ $input == 1 ]]; then args=(point); else args=(range); fi ;;
             dust)
                 tree="$nixpkgs"
                 if [[ $input == 2 ]]; then tree="$ziglib"; fi

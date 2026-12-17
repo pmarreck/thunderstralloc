@@ -1,10 +1,11 @@
--- Usage: luajit apps/compare/report.lua samples.csv [--long-http]
+-- Usage: luajit apps/compare/report.lua samples.csv [--long-http|--redb]
 -- Keep the two input shapes separate. A low CPU median on a single
 -- shape cannot qualify an allocator, nor can mixing policies by input.
 local apps = {"jql","xan","http","arena","dust"}
 local mode = arg[2] or "--all"
-assert(not arg[3] and (mode == "--all" or mode == "--long-http"))
+assert(not arg[3] and (mode == "--all" or mode == "--long-http" or mode == "--redb"))
 if mode == "--long-http" then apps = {"http"} end
+if mode == "--redb" then apps = {"accounts"} end
 local variants = {"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
 local order = {0,1,5,2,4,3}
 
@@ -60,6 +61,8 @@ end
 local function report(matrix)
   if mode == "--long-http" then
     print("# Static Web Server with 80,000 requests per process\n")
+  elseif mode == "--redb" then
+    print("# In-memory redb with eight concurrent readers\n")
   else
     print("# Whole-program allocator comparison\n")
   end

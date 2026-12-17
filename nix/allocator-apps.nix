@@ -15,10 +15,15 @@ let
     [dependencies]
     TOML
   '';
-  simulation = pkgs.stdenv.mkDerivation {
-    pname = "arena";
+  # The database is used only by the opt-in account lookup experiment.
+  redb = pkgs.fetchurl {
+    url = "https://static.crates.io/crates/redb/redb-4.4.0.crate";
+    hash = "sha256-OReOCoZ/nj6qYpKkqx3TYT8lGcW1ZDQeHnspsnBzbMQ=";
+  };
+  driver = name: pkgs.stdenv.mkDerivation {
+    pname = name;
     version = "1";
-    src = ../apps/compare/arena;
+    src = ../apps/compare + "/${name}";
     nativeBuildInputs = [ pkgs.cargo pkgs.rustc pkgs.rustfmt ];
     prePatch = ''
       export CARGO_HOME="$TMPDIR/cargo"
@@ -28,6 +33,9 @@ let
         ln -s "$dir" "$cargoDepsCopy/source-registry-0/"
       done
       printf '[source.crates-io]\nreplace-with="local"\n[source.local]\ndirectory="%s/source-registry-0"\n' "$cargoDepsCopy" > "$CARGO_HOME/config.toml"
+    '' + pkgs.lib.optionalString (name == "accounts") ''
+      tar xzf ${redb}
+      substituteInPlace Cargo.toml --replace-fail 'redb = "=4.4.0"' 'redb = { path = "redb-4.4.0" }'
     '';
     buildPhase = ''
       rustfmt --edition 2024 --check src/main.rs
@@ -36,7 +44,7 @@ let
     doCheck = true;
     checkPhase = "cargo test --offline --release --target ${target}";
     installPhase = ''
-      install -Dm755 target/${target}/release/arena "$out/bin/arena"
+      install -Dm755 target/${target}/release/${name} "$out/bin/${name}"
       runHook postInstall
     '';
   };
@@ -85,7 +93,8 @@ let
       '';
     });
 in {
-  compare-arena = compare { package = simulation; bin = "arena"; };
+  compare-arena = compare { package = driver "arena"; bin = "arena"; };
+  compare-accounts = compare { package = driver "accounts"; bin = "accounts"; };
   compare-jql = compare {
     package = pkgs.jql;
     bin = "jql";

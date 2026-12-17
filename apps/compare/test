@@ -11,7 +11,7 @@ if "$measure" "$dir/wrong" "$lua" -e 'os.exit(7)' 2>"$dir/error"; then
     echo "counted a failed process" >&2; exit 1
 fi
 test ! -e "$dir/wrong"
-for app in jql xan http; do
+for app in jql xan http accounts; do
     for input in 1 2; do
         mkdir "$dir/$app-$input"
         "$lua" apps/compare/inputs.lua "$dir/$app-$input" "$app" "$input"
@@ -52,6 +52,14 @@ test "$(grep '^- ' "$dir/report")" = "- jql with quarter64"
 sed -n '1p;/^http,/p' "$dir/good" > "$dir/http"
 "$lua" apps/compare/report.lua "$dir/http" --long-http >"$dir/long-report"
 grep -Fxq 'No candidate met the CPU criterion.' "$dir/long-report"
+sed 's/^http,/accounts,/' "$dir/http" > "$dir/accounts"
+"$lua" apps/compare/report.lua "$dir/accounts" --redb >"$dir/db-report"
+grep -Fq '| accounts | 2 | quarter64 | jemalloc |' "$dir/db-report"
+for count in 16384 524288; do
+    input=1
+    if [[ $count == 524288 ]]; then input=2; fi
+    test "$(grep -Ec "^$count [1-9][0-9]+$" "$dir/accounts-$input/expected")" -eq 8
+done
 if "$lua" apps/compare/report.lua "$dir/http" >"$dir/out" 2>"$dir/error"; then
     echo "accepted a partial suite as complete" >&2; exit 1
 fi

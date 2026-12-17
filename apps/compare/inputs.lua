@@ -44,6 +44,19 @@ elseif app == "xan" then
   assert(accounts:close())
   assert(sales:close())
   assert(output:close())
+elseif app == "accounts" then
+  -- Sum the requested rows directly, without a database or transactions.
+  local output = file("expected")
+  local width = n == 1 and 1 or 32
+  for worker=0,7 do
+    local sum = 0
+    for index=worker,131071,8 do
+      local start = index * 104729 % (100001-width)
+      for key=start,start+width-1 do sum = sum + (key*79+11)%1000003 end
+    end
+    output:write(("%d %d\n"):format(16384*width,sum))
+  end
+  assert(output:close())
 elseif app == "http" then
   local payload, output = file("payload"), file("expected")
   local bytes = n == 1 and 256 or 16384
