@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash apps/compare/run NEW_RESULTS_DIRECTORY
+# bash apps/compare/run NEW_RESULTS_DIRECTORY [--long-http]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
@@ -7,20 +7,35 @@ export LC_ALL=C
 unset LD_PRELOAD DYLD_INSERT_LIBRARIES TSA_RECORD MALLOC_CONF _RJEM_MALLOC_CONF
 source apps/measurement-checks.bash
 out=${1:?expected a new output directory}
+mode=${2:---all}
+case "$mode" in
+    --all)
+        apps=(jql xan http arena dust)
+        bins=(jql xan static-web-server arena dust)
+        requests=1000 ;;
+    --long-http)
+        apps=(http)
+        bins=(static-web-server)
+        requests=10000 ;;
+    *) echo "unknown experiment $mode" >&2; exit 2 ;;
+esac
+test "$#" -le 2
 mkdir -p "$(dirname "$out")" .private/compare
 mkdir "$out"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 audit=$(mktemp .private/compare/children.XXXXXXXX)
-paths=$(nix build --no-link --print-out-paths --inputs-from . \
-    .#compare-jql .#compare-xan .#compare-http .#compare-arena .#compare-dust \
-    .#compare-measure .#luajit nixpkgs#zig_0_17)
-test "$(wc -l <<<"$paths")" -eq 8
-measure="$(sed -n 6p <<<"$paths")/bin/measure"
-lua="$(sed -n 7p <<<"$paths")/bin/luajit"
-ziglib="$(sed -n 8p <<<"$paths")/lib/zig"
-nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
-test -d "$ziglib/std" && test -d "$nixpkgs/pkgs"
+targets=(.#compare-measure .#luajit)
+for app in "${apps[@]}"; do targets+=(".#compare-$app"); done
+paths=$(nix build --no-link --print-out-paths "${targets[@]}")
+test "$(wc -l <<<"$paths")" -eq "${#targets[@]}"
+measure="$(sed -n 1p <<<"$paths")/bin/measure"
+lua="$(sed -n 2p <<<"$paths")/bin/luajit"
+if [[ $mode == --all ]]; then
+    ziglib="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#zig_0_17)/lib/zig"
+    nixpkgs=$(nix flake archive --json --dry-run . | sed -n 's/.*"nixpkgs":{"inputs":{},"path":"\([^"]*\)".*/\1/p')
+    test -d "$ziglib/std" && test -d "$nixpkgs/pkgs"
+fi
 
 first=${FIRST_CPU:-16}
 pin=()
@@ -41,8 +56,6 @@ case "$(uname -s)" in
     *) exit 2 ;;
 esac
 
-apps=(jql xan http arena dust)
-bins=(jql xan static-web-server arena dust)
 variants=(shipped system mimalloc jemalloc quarter64 powcap)
 order=(0 1 5 2 4 3)
 {
@@ -51,6 +64,7 @@ order=(0 1 5 2 4 3)
     echo "affinity: $affinity"
     echo "CPU: wait4 user plus system microseconds, peak RSS in KiB"
     echo "six balanced rounds per input, new process per cell"
+    echo "HTTP: 8 connections, $requests requests each"
     echo "mimalloc 3.3.2, jemalloc 5.4.0, ThreadCached over System"
 } > "$out/host.txt"
 echo 'application,input,round,position,allocator,user_us,system_us,rss_kib,sha256' > "$out/samples.csv"
@@ -58,14 +72,14 @@ export HOME="$scratch" XDG_CONFIG_HOME="$scratch" NO_COLOR=1
 export RAYON_NUM_THREADS=8 TOKIO_WORKER_THREADS=8
 for i in "${!apps[@]}"; do
     app=${apps[i]}
-    pkg=$(sed -n "$((i+1))p" <<<"$paths")
+    pkg=$(sed -n "$((i+3))p" <<<"$paths")
     shipped="$pkg/bin/${bins[i]}"
     echo "== $app" >&2
     for input in 1 2; do
         dir="$scratch/$app-$input"
         mkdir "$dir"
         if [[ $app == jql || $app == xan || $app == http ]]; then
-            "$lua" apps/compare/inputs.lua "$dir" "$app" "$input"
+            "$lua" apps/compare/inputs.lua "$dir" "$app" "$input" "$requests"
         fi
         flags=()
         case "$app" in
@@ -75,7 +89,7 @@ for i in "${!apps[@]}"; do
                 args=(-i "$query" "$dir/orders.json") ;;
             xan) args=(join id "$dir/accounts.csv" account "$dir/sales.csv") ;;
             http)
-                flags=("${client[@]}" "$measure" "$dir/stats" --http "$dir/payload" 1000 "$audit")
+                flags=(${client[@]+"${client[@]}"} "$measure" "$dir/stats" --http "$dir/payload" "$requests" "$audit")
                 args=(--fd 0 --root "$dir" --log-level error --grace-period 0) ;;
             arena) if [[ $input == 1 ]]; then args=(short); else args=(long); fi ;;
             dust)
@@ -89,7 +103,7 @@ for i in "${!apps[@]}"; do
                 v=${variants[(order[k]+round)%6]}
                 exe="$pkg/libexec/allocators/$v"
                 if [[ $v == shipped ]]; then exe="$shipped"; fi
-                "${flags[@]}" "${pin[@]}" "$exe" "${args[@]}" > "$dir/result" 2>"$dir/err" ||
+                "${flags[@]}" ${pin[@]+"${pin[@]}"} "$exe" "${args[@]}" > "$dir/result" 2>"$dir/err" ||
                     { cat "$dir/err" >&2; exit 1; }
                 if [[ -s $dir/err ]]; then cat "$dir/err" >&2; exit 1; fi
                 test -s "$dir/result"
@@ -107,4 +121,4 @@ for i in "${!apps[@]}"; do
         done
     done
 done
-"$lua" apps/compare/report.lua "$out/samples.csv" > "$out/summary.md"
+"$lua" apps/compare/report.lua "$out/samples.csv" "$mode" > "$out/summary.md"

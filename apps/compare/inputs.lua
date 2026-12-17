@@ -48,7 +48,8 @@ elseif app == "http" then
   local payload, output = file("payload"), file("expected")
   local bytes = n == 1 and 256 or 16384
   payload:write(("0123456789abcdef"):rep(bytes/16))
-  output:write(("8000 responses of %d bytes\n"):format(bytes))
+  local requests = assert(tonumber(arg[4] or "1000"))
+  output:write(("%d responses of %d bytes\n"):format(8*requests,bytes))
   assert(payload:close())
   assert(output:close())
 else

@@ -14,7 +14,7 @@ time {
     outputs=$(nix build --no-link --print-out-paths --print-build-logs .#zig .#rust .#abi .#luajit .#compare-measure)
 }
 if [ "$?" -ne 0 ] || [ "$(grep -c . <<<"$outputs")" -ne 5 ]; then
-    echo "FAIL: nix build must succeed and provide all four outputs" >&2
+    echo "FAIL: nix build must succeed and provide all five outputs" >&2
     exit 1
 fi
 exec bash nix/run-suites.bash "$(sed -n 1p <<<"$outputs")" "$(sed -n 2p <<<"$outputs")" \

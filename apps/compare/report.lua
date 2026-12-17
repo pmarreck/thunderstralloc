@@ -1,7 +1,10 @@
--- Usage: luajit apps/compare/report.lua samples.csv
+-- Usage: luajit apps/compare/report.lua samples.csv [--long-http]
 -- Keep the two input shapes separate. A low CPU median on a single
 -- shape cannot qualify an allocator, nor can mixing policies by input.
 local apps = {"jql","xan","http","arena","dust"}
+local mode = arg[2] or "--all"
+assert(not arg[3] and (mode == "--all" or mode == "--long-http"))
+if mode == "--long-http" then apps = {"http"} end
 local variants = {"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
 local order = {0,1,5,2,4,3}
 
@@ -55,9 +58,12 @@ local function paired(rows, control)
 end
 
 local function report(matrix)
-  print([=[# Whole-program allocator comparison
-
-Median process CPU in milliseconds and median peak RSS in MiB over six
+  if mode == "--long-http" then
+    print("# Static Web Server with 80,000 requests per process\n")
+  else
+    print("# Whole-program allocator comparison\n")
+  end
+  print([=[Median process CPU in milliseconds and median peak RSS in MiB over six
 rounds. Lower is better. Each row includes startup and shutdown.
 
 | Application | Input | Allocator | CPU ms | Peak MiB |

@@ -19,6 +19,11 @@ for app in jql xan http; do
     done
     if cmp -s "$dir/$app-1/expected" "$dir/$app-2/expected"; then exit 1; fi
 done
+mkdir "$dir/long"
+"$lua" apps/compare/inputs.lua "$dir/long" http 2 10000
+cmp "$dir/http-2/payload" "$dir/long/payload"
+grep -Fxq '80000 responses of 16384 bytes' "$dir/long/expected"
+grep -Fxq '8000 responses of 16384 bytes' "$dir/http-2/expected"
 "$lua" - >"$dir/good" <<'LUA'
 print("application,input,round,position,allocator,user_us,system_us,rss_kib,sha256")
 local names={"shipped","system","mimalloc","jemalloc","quarter64","powcap"}
@@ -44,6 +49,12 @@ end
 LUA
 "$lua" apps/compare/report.lua "$dir/good" > "$dir/report"
 test "$(grep '^- ' "$dir/report")" = "- jql with quarter64"
+sed -n '1p;/^http,/p' "$dir/good" > "$dir/http"
+"$lua" apps/compare/report.lua "$dir/http" --long-http >"$dir/long-report"
+grep -Fxq 'No candidate met the CPU criterion.' "$dir/long-report"
+if "$lua" apps/compare/report.lua "$dir/http" >"$dir/out" 2>"$dir/error"; then
+    echo "accepted a partial suite as complete" >&2; exit 1
+fi
 grep -Fq '| jql | 1 | quarter64 | system | -10.0 [-10.0, -10.0] | 6/6 | +0.0 |' "$dir/report"
 for edit in '2d' '2p' '2s/,0,0,/,0,1,/' '3s/aaa/bbb/' '2s/,1024,/,0,/' '2s/,95,5,/,0,0,/' '$d'; do
     sed "$edit" "$dir/good" > "$dir/bad"
