@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# bash bench/worker-scaling NEW_OUTPUT_DIR
+# Same-worker fixtures plus a controlled cross-worker Rust workload.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+unset LD_PRELOAD TSA_RECORD
+source apps/measurement-checks.bash
+out=${1:?expected a new output directory}
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+paths=$(nix build --no-link --print-out-paths .#zig .#rust)
+zig="$(sed -n 1p <<<"$paths")/bin/thunderstralloc-bench-zig"
+bin="$(sed -n 2p <<<"$paths")/bin"
+rust="$bin/thunderstralloc-bench"
+first=${FIRST_CPU:-16}
+pin=()
+case $(uname -s) in
+    Linux)
+        affinity="first $first, one allowed CPU per worker"
+        (cd fixtures && sha256sum --quiet -c trace.sha256)
+        cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | sed -n 1p)
+        ;;
+    Darwin)
+        affinity=unenforced
+        (cd fixtures && shasum -a 256 --quiet -c trace.sha256)
+        cpu=$(sysctl -n machdep.cpu.brand_string)
+        ;;
+    *) exit 2 ;;
+esac
+{
+    benchmark_provenance
+    echo "system: $(uname -srm), $cpu"
+    echo "affinity: $affinity"
+    echo "6 rounds, two warm-up passes, 24 timed passes per fixture worker"
+    echo "handoff: 64 boxes per batch, 256 timed batches per worker (one-way doubles batches with half the producers)"
+} > "$out/host.txt"
+
+echo 'group,process,language,trace,subject,round,workers,worker,ops,cpu_ns,hits,misses' > "$out/fixtures.csv"
+echo 'round,allocator,mode,workers,bytes,worker,allocs,frees,remote,batch_ns,total_ns,hits,misses,idle_bytes' > "$out/handoff.csv"
+seeds=(211 307 619)
+levels=(1 2 4 8 12 processes)
+subjects=(rust:system zig:smp rust:quarter64 zig:quarter64 rust:threadcached zig:c rust:powcap zig:powcap)
+
+# Launch all processes before collecting their output. Each has a private
+# result file so a partial row cannot splice into another process's sample.
+processes() {
+    local id pids=()
+    for ((id=0; id<12; id++)); do
+        if [[ $affinity != unenforced ]]; then pin=(taskset -c "$((first+id))"); fi
+        BENCH_ONLY=$subject "${pin[@]}" "$exe" cpu 1 24 "$round" "${traces[@]}" > "$scratch/$id" &
+        pids+=("$!")
+    done
+    for id in "${!pids[@]}"; do
+        wait "${pids[id]}"
+        sed "s/^/processes,$id,/" "$scratch/$id" >> "$out/fixtures.csv"
+    done
+}
+
+for round in 0 1 2 3 4 5; do
+    seed=${seeds[round % 3]}
+    traces=(fixtures/traces/phase-"$seed".bin fixtures/traces/uniform-"$seed".bin)
+    if (( round >= 3 )); then traces=("${traces[1]}" "${traces[0]}"); fi
+    for ((i=0; i<6; i++)); do
+        n=${levels[(i+round) % 6]}
+        if [[ $n != processes && $affinity != unenforced ]]; then pin=(taskset -c "$first-$((first+n-1))"); fi
+        for ((j=0; j<8; j++)); do
+            entry=${subjects[(j+round*3) % 8]}
+            if [[ $entry == rust:* ]]; then exe=$rust; else exe=$zig; fi
+            subject=${entry#*:}
+            if [[ $n == processes ]]; then
+                processes
+            else
+                BENCH_ONLY=$subject "${pin[@]}" "$exe" cpu "$n" 24 "$round" "${traces[@]}" |
+                    sed 's/^/threads,0,/' >> "$out/fixtures.csv"
+            fi
+        done
+        if [[ $n == processes ]]; then continue; fi
+        order=(system powcap)
+        if (( round % 2 )); then order=(powcap system); fi
+        for mode in local sparse ring oneway; do
+            if [[ $n == 1 && $mode != local ]]; then continue; fi
+            for size in 128 2048; do
+                for which in "${order[@]}"; do
+                    "${pin[@]}" "$bin/handoff-$which" "$mode" "$n" "$size" 256 |
+                        sed "s/^/$round,/" >> "$out/handoff.csv"
+                done
+            done
+        done
+    done
+    echo "round $round complete" >&2
+done
