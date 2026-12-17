@@ -64,6 +64,30 @@ idle capacity per worker on this workload. A 16 KiB per-class limit
 workloads on the [Threadripper 3990X](bench/results/linux-amd64-0303c5b/summary.md)
 and [M4 Max](bench/results/macos-arm64-0303c5b/summary.md).
 
+### What changes when another thread frees the block?
+
+At 12 workers, **who can reuse the block matters**. When each Rust
+worker passed all its 128-byte boxes to the next worker in a ring,
+`ThreadCached` with `powcap` hit on every timed allocation. With six
+producers and six dedicated consumers, the consumers kept the freed
+blocks and the producers missed every time.
+
+| 12 workers, 128-byte boxes | Linux System / cached CPU | macOS System / cached CPU |
+|---|---:|---:|
+| Ring | 1.83 | 2.23 |
+| Dedicated producers and consumers | 0.78 | 0.87 |
+
+Above 1 favors the cache. These are median paired batch CPU ratios
+over six rounds, including box initialization, checks and release.
+Including synchronization reduced the ring ratios to 1.19 and 1.06.
+In ripgrep at 12 search threads, the cached build used 0.8–2.2% more
+CPU on Linux and 0.2–1.9% less on macOS across two inputs. We'd
+keep `System` for these searches.
+
+See the [1–12 worker experiments](docs/plan_context/worker-scaling.md)
+for Zig and Rust, separate-process controls, raw data, peak memory
+and reproduction steps.
+
 ### What happened in rustfmt
 
 **Measure the interface the program will actually use.** In a
