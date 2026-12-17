@@ -1,0 +1,16 @@
+revision: r57-b4120a
+commit: b4120a469656303c4c364d4a29791a4fa25c4314
+base: b4120a469656303c4c364d4a29791a4fa25c4314
+tracked files: clean
+system: Darwin 27.2.0 arm64
+affinity: unenforced
+ripgrep 16.0.0
+
+features:+pcre2
+simd(compile):+NEON
+simd(runtime):+NEON
+
+PCRE2 10.45 is available (JIT is available)
+6 alternating pairs per input and thread count, recording disabled
+zig: 670 files, SHA-256 c218ff0a7d4acda661353a738d38e132aff73d30fa418c9629b76a22af076fbf
+nixpkgs: 24420 files, SHA-256 697a8563faa10a9920b5dcadb896dda25072c7becce320004ecbe2dcfbd07abd
