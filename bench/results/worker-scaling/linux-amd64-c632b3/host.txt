@@ -1,0 +1,8 @@
+revision: r61-c632b3
+commit: c632b3f6edd97cb743694df87bcaf2eb7106b3b8
+base: c632b3f6edd97cb743694df87bcaf2eb7106b3b8
+tracked files: clean
+system: Linux 6.18.66 x86_64, AMD Ryzen Threadripper 3990X 64-Core Processor
+affinity: first 16, one allowed CPU per worker
+6 rounds, two warm-up passes, 24 timed passes per fixture worker
+handoff: 64 boxes per batch, 256 timed batches per worker (one-way doubles batches with half the producers)
