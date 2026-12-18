@@ -3,17 +3,17 @@
 [![Mechatron Prime CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fthelio-nixos.tail66c90.ts.net%2Fbadges%2Fthunderstralloc.json&style=for-the-badge)](https://thelio-nixos.tail66c90.ts.net/mechatron-prime/)
 
 Thunderstralloc lets Zig and Rust workers reuse recently freed blocks
-under a memory limit. Its advisor replays a recording of your program,
-tests the best eligible candidate on a second input, and can recommend keeping
-the allocator you already use.
+under a memory limit. Its offline advisor replays a recording of your
+program and can check its recommendation on a second input. It may
+suggest keeping your current allocator. You choose the policy. The
+library doesn't switch policies at runtime.
 
-**Where it helped.** On an M4 Max, Static Web Server used **6–7%
-less CPU** with Thunderstralloc than with its shipped allocator.
-Compared with mimalloc, the server used about the same CPU and
-**20% less peak memory**. On Linux the CPU savings were inconsistent.
-See the
-[full application comparisons](#when-does-the-cache-pay-off) before
-choosing a policy.
+**Results depend on the workload.** On an M4 Max, the same `quarter64`
+policy used **6–7% less CPU** in Static Web Server and **80–85% more CPU**
+in the JQL JSON processor, each compared with its shipped build.
+The server used about the same CPU as mimalloc with **20% less peak
+memory**. Linux showed no consistent CPU savings. See the
+[application comparisons](#when-does-the-cache-pay-off) before switching.
 
 **Research software under the [MIT license](LICENSE).** The code and
 measurements are available here. There is no package release yet.

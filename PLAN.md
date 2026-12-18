@@ -1,5 +1,7 @@
 # Thunderstralloc
 
+Development is shelved. Revisit the ideas below only when work resumes.
+
 Completed items retire to docs/PLAN_LOG.md. Kickoff acceptance criteria: docs/plan_context/kickoff.md.
 
 ## Implementation
@@ -40,3 +42,4 @@ Completed items retire to docs/PLAN_LOG.md. Kickoff acceptance criteria: docs/pl
 - [x] Added --rust-path threadcached for single-thread System traces. Each policy and control runs in a fresh process. Both inputs reject extra threads. The rustfmt batch now reports both interfaces. (context: docs/plan_context/applications.md, impact: 10, exposure: 5, upfront: 4, carrying: 2, id: 01a280ed639f7820bc43211383b19827, commit: 267fc9d, done: 2026-12-16T18:18:33.621929208-05:00)
 - [x] Check worker reuse by size class in both inputs before recommending a cache. Equal transfer counts and fixed CPU samples distinguish rings from one-way consumers. Both backends verify the class boundaries and replay the cases. (context: docs/plan_context/worker-scaling.md, impact: 5, exposure: 5, upfront: 3, carrying: 2, id: 01a2822693d37750b3c524fc58953ec4, commit: 409f926, done: 2026-12-17T00:32:27.671221663-05:00)
 - Test whether the M4 Max HTTP result carries over to a server that parses and serializes JSON per request. Keep request bodies fixed across allocators and measure server CPU and peak RSS with both small and large reply sets. (context: docs/plan_context/allocator-comparison.md, impact: 5, exposure: 5, upfront: 4, carrying: 2, id: 01a2847cea42772e9987e0b2a4050e95)
+- If development resumes, test whether one dependency can cover diverse workloads by choosing a built-in cache policy or keeping the native allocator based on observed allocation sizes, lifetimes and reuse by thread. Measure CPU and peak memory on unseen applications, especially how often the choice causes a large regression compared with a fixed policy. (context: docs/plan_context/allocator-comparison.md, impact: 5, exposure: 10, upfront: 6, carrying: 4, id: 01a287ad0ec9724c8c98c52f8195c395)
